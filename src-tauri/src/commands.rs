@@ -52,7 +52,7 @@ fn video_path(root: &Path, video_id: &str) -> Option<PathBuf> {
 }
 
 fn resolve(app_handle: &AppHandle, video_id: &str) -> Option<PathBuf> {
-    video_path(app_handle.state::<SettingsWrapper>().get_recordings_path(), video_id)
+    video_path(&app_handle.state::<SettingsWrapper>().get_recordings_path(), video_id)
 }
 
 fn derived_videos(root: &Path, folder: &str) -> Vec<PathBuf> {
@@ -162,7 +162,7 @@ pub fn open_recordings_folder(state: State<SettingsWrapper>) {
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn rename_video(video_id: String, new_video_id: String, state: State<SettingsWrapper>) -> bool {
-    let Some(recording) = video_path(state.get_recordings_path(), &video_id) else {
+    let Some(recording) = video_path(&state.get_recordings_path(), &video_id) else {
         return false;
     };
     action::rename_recording(recording, new_video_id).unwrap_or_else(|e| {
@@ -174,7 +174,7 @@ pub fn rename_video(video_id: String, new_video_id: String, state: State<Setting
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn delete_video(video_id: String, state: State<SettingsWrapper>) -> bool {
-    let Some(recording) = video_path(state.get_recordings_path(), &video_id) else {
+    let Some(recording) = video_path(&state.get_recordings_path(), &video_id) else {
         return false;
     };
 
@@ -190,14 +190,14 @@ pub fn delete_video(video_id: String, state: State<SettingsWrapper>) -> bool {
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn get_metadata(video_id: String, state: State<SettingsWrapper>) -> Option<MetadataFile> {
-    let path = video_path(state.get_recordings_path(), &video_id)?;
+    let path = video_path(&state.get_recordings_path(), &video_id)?;
     action::get_recording_metadata(&path, true).ok()
 }
 
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn toggle_favorite(video_id: String, state: State<SettingsWrapper>) -> Option<bool> {
-    let path = video_path(state.get_recordings_path(), &video_id)?;
+    let path = video_path(&state.get_recordings_path(), &video_id)?;
 
     let mut metadata = action::get_recording_metadata(&path, true).ok()?;
     let favorite = !metadata.is_favorite();
@@ -289,7 +289,7 @@ pub async fn get_audio_tracks(video_id: String, app_handle: AppHandle) -> Vec<Au
 
 #[tauri::command]
 pub fn get_highlight(video_id: String, settings: State<SettingsWrapper>) -> Option<PathBuf> {
-    let path = postprocess::highlight_path(&video_path(settings.get_recordings_path(), &video_id)?);
+    let path = postprocess::highlight_path(&video_path(&settings.get_recordings_path(), &video_id)?);
     path.is_file().then_some(path)
 }
 
