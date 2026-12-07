@@ -316,6 +316,14 @@ export class SettingsView {
                 { min: 1, max: 3650, placeholder: "消さない" },
             ),
             el("p", { class: "muted small", text: "空欄にすると制限しません。お気に入りに入れた録画は自動では消しません。" }),
+            this.number(
+                "ゴミ箱に残す日数",
+                settings.trashDays,
+                "日",
+                (value) => this.update((s) => (s.trashDays = value ?? 30)),
+                { min: 1, max: 365 },
+            ),
+            el("p", { class: "muted small", text: "削除した動画はゴミ箱に入り、この日数がたつと完全に削除されます。" }),
             this.toggle("PCの起動時に自動で起動", settings.autostart, (value) => this.update((s) => (s.autostart = value))),
             this.toggle(
                 "管理者として起動",

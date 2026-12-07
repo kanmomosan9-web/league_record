@@ -28,3 +28,14 @@ describe("timeline helpers", () => {
         expect(pickTickStep(100000)).toBe(1800);
     });
 });
+
+import { daysLeft } from "./trash";
+
+describe("trash", () => {
+    test("counts whole days left before the video is deleted for good", () => {
+        const now = 1_000_000;
+        expect(daysLeft(now + 86_400_000 * 30, now)).toBe(30);
+        expect(daysLeft(now + 1, now)).toBe(1);
+        expect(daysLeft(now - 5, now)).toBe(0);
+    });
+});

@@ -119,6 +119,23 @@ export type Recording = {
 
 export type Thumbnail = { path: string; duration: number };
 
+export type RecordingStatus = { recording: boolean; manual: boolean; elapsed: number };
+export type CaptureTarget =
+    | { kind: "game" }
+    | { kind: "monitor"; id: string; name: string }
+    | { kind: "window"; hwnd: number; title: string };
+export type MonitorInfo = { id: string; name: string; width: number; height: number; primary: boolean };
+export type WindowInfo = { hwnd: number; title: string; exe: string };
+export type CaptureTargets = { gameRunning: boolean; monitors: MonitorInfo[]; windows: WindowInfo[] };
+export type TrashItem = {
+    id: string;
+    videoId: string;
+    deletedAt: number;
+    expiresAt: number;
+    thumbnail: string | null;
+    metadata: MetadataFile | null;
+};
+
 export type VideoKind = "game" | "highlight" | "clip";
 
 export type StdResolution =
@@ -160,6 +177,7 @@ export type Settings = {
     onlyRecordRanked: boolean;
     autostart: boolean;
     runAsAdmin: boolean;
+    trashDays: number;
     maxRecordingAgeDays: number | null;
     maxRecordingsSizeGb: number | null;
     confirmDelete: boolean;
@@ -204,4 +222,12 @@ export const commands = {
     exportVideo: (videoId: string, start: number | null, end: number | null, muted: number[]) =>
         invoke<string>("export_video", { videoId, start, end, muted }),
     getThumbnail: (videoId: string) => invoke<Thumbnail | null>("get_thumbnail", { videoId }),
+    getRecordingStatus: () => invoke<RecordingStatus>("get_recording_status"),
+    getCaptureTargets: () => invoke<CaptureTargets>("get_capture_targets"),
+    startRecording: (target: CaptureTarget | null) => invoke<void>("start_recording", { target }),
+    stopRecording: () => invoke<void>("stop_recording"),
+    getTrash: () => invoke<TrashItem[]>("get_trash"),
+    restoreFromTrash: (id: string) => invoke<string>("restore_from_trash", { id }),
+    deleteFromTrash: (id: string) => invoke<boolean>("delete_from_trash", { id }),
+    emptyTrash: () => invoke<boolean>("empty_trash"),
 };

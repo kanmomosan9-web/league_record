@@ -165,9 +165,9 @@ fn key_down(virtual_key: u16) -> bool {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordingStatus {
-    recording: bool,
-    manual: bool,
-    elapsed: u64,
+    pub recording: bool,
+    pub manual: bool,
+    pub elapsed: u64,
 }
 
 pub fn status() -> RecordingStatus {

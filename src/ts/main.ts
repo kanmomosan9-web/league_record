@@ -1,15 +1,16 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 import { commands, type Recording } from "./bindings";
-import { byId } from "./dom";
+import { byId, formatTime } from "./dom";
 import { displayTitle, KIND_TITLES, videoFolder, videoName } from "./game";
 import { Library, type Shelf } from "./library";
 import ListenerManager from "./listeners";
 import * as modal from "./modal";
 import { Player } from "./player";
 import { SettingsView } from "./settings";
+import { TrashView } from "./trash";
 
-type View = "library" | "highlights" | "clips" | "player" | "settings";
+type View = "library" | "highlights" | "clips" | "player" | "trash" | "settings";
 
 const SHELF_OF: Partial<Record<View, Shelf>> = { library: "all", highlights: "highlight", clips: "clip" };
 
@@ -34,6 +35,14 @@ const player = new Player({
 
 const settingsView = new SettingsView();
 
+const trashView = new TrashView(async (videoId) => {
+    await library.reload();
+    if (library.find(videoId)) await openPlayer(videoId);
+});
+
+let wasRecording = false;
+let recordBusy = false;
+
 function showView(view: View): void {
     if (currentView === "player" && view !== "player") player.release();
     const shelf = SHELF_OF[view];
@@ -42,6 +51,7 @@ function showView(view: View): void {
     byId("view-library").hidden = shelf === undefined;
     byId("view-player").hidden = view !== "player";
     byId("view-settings").hidden = view !== "settings";
+    byId("view-trash").hidden = view !== "trash";
     for (const item of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
         const target = item.dataset.view;
         const active = target === view || (view === "player" && target === returnView);
@@ -49,6 +59,7 @@ function showView(view: View): void {
     }
     if (shelf !== undefined) library.showShelf(shelf);
     if (view === "settings") void settingsView.show();
+    if (view === "trash") void trashView.show();
 }
 
 async function openPlayer(videoId: string): Promise<void> {
@@ -109,13 +120,52 @@ function renameRecording(recording: Recording): void {
 
 async function updateStatus(): Promise<void> {
     try {
-        const recording = await commands.isRecording();
-        byId("status-dot").classList.toggle("rec", recording);
-        byId("status-text").textContent = recording ? "録画中" : "待機中";
-        byId("status-sub").textContent = recording ? "試合を録画しています" : "試合が始まると自動で録画します";
+        const status = await commands.getRecordingStatus();
+        byId("status-dot").classList.toggle("rec", status.recording);
+        byId("status-text").textContent = status.recording ? `録画中 ${formatTime(status.elapsed)}` : "待機中";
+        byId("status-sub").textContent = status.recording
+            ? status.manual
+                ? "手動で録画しています"
+                : "試合を録画しています"
+            : "試合が始まると自動で録画します";
+        const button = byId<HTMLButtonElement>("rec-toggle");
+        button.textContent = recordBusy ? "…" : status.recording ? "■ 録画終了" : "● 録画開始";
+        button.classList.toggle("recording", status.recording);
+        button.disabled = recordBusy;
+        if (wasRecording && !status.recording) await library.reload();
+        wasRecording = status.recording;
     } catch {
         byId("status-text").textContent = "状態を取得できません";
     }
+}
+
+async function toggleRecording(): Promise<void> {
+    if (recordBusy) return;
+    const status = await commands.getRecordingStatus();
+    if (status.recording) {
+        recordBusy = true;
+        void updateStatus();
+        try {
+            await commands.stopRecording();
+        } finally {
+            recordBusy = false;
+            await updateStatus();
+        }
+        return;
+    }
+    const targets = await commands.getCaptureTargets();
+    modal.pickTarget(targets, async (target) => {
+        recordBusy = true;
+        void updateStatus();
+        try {
+            await commands.startRecording(target);
+        } catch (error) {
+            modal.message("録画を始められませんでした", String(error));
+        } finally {
+            recordBusy = false;
+            await updateStatus();
+        }
+    });
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -143,6 +193,7 @@ async function main(): Promise<void> {
         item.addEventListener("click", () => showView(item.dataset.view as View));
     }
     byId("open-folder").addEventListener("click", () => void commands.openRecordingsFolder());
+    byId("rec-toggle").addEventListener("click", () => void toggleRecording());
 
     const listeners = new ListenerManager();
     listeners.listen_app("RecordingsChanged", async () => {
@@ -166,7 +217,7 @@ async function main(): Promise<void> {
     await library.reload();
     showView("library");
     void updateStatus();
-    window.setInterval(() => void updateStatus(), 3000);
+    window.setInterval(() => void updateStatus(), 1000);
 
     await getCurrentWebviewWindow().show();
 }

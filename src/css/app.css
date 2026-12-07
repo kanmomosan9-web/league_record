@@ -1331,3 +1331,72 @@ select {
     align-items: center;
     gap: 10px;
 }
+
+.rec-btn {
+    margin-top: 10px;
+    width: 100%;
+    color: #ffffff;
+    background: #3a1d22;
+    border-color: #ff5a5f;
+}
+
+.rec-btn.recording {
+    background: #ff5a5f;
+}
+
+.targets {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-height: 56vh;
+    overflow-y: auto;
+    margin: 12px 0;
+}
+
+.target-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.target {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    text-align: left;
+}
+
+.target strong {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.target:hover {
+    border-color: var(--accent);
+}
+
+.trash-empty {
+    margin-left: auto;
+}
+
+.trash-card {
+    cursor: default;
+}
+
+.trash-card:hover {
+    border-color: var(--border);
+}
+
+.trash-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+}

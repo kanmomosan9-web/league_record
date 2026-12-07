@@ -1,3 +1,4 @@
+import type { CaptureTarget, CaptureTargets } from "./bindings";
 import { byId, el } from "./dom";
 
 const modal = () => byId("modal");
@@ -24,10 +25,75 @@ export function message(title: string, text: string): void {
     ok.focus();
 }
 
+export function confirm(title: string, text: string, action: string, onConfirm: () => void): void {
+    const cancel = el("button", { type: "button", class: "btn", text: "やめる" });
+    const ok = el("button", { type: "button", class: "btn danger", text: action });
+    cancel.addEventListener("click", close);
+    ok.addEventListener("click", () => {
+        close();
+        onConfirm();
+    });
+    open([el("h2", { text: title }), el("p", { text }), el("div", { class: "modal-actions" }, [cancel, ok])]);
+    cancel.focus();
+}
+
+export function pickTarget(targets: CaptureTargets, onPick: (target: CaptureTarget) => void): void {
+    const option = (label: string, sub: string, target: CaptureTarget) => {
+        const button = el("button", { type: "button", class: "target" }, [
+            el("strong", { text: label }),
+            el("span", { class: "muted small", text: sub }),
+        ]);
+        button.addEventListener("click", () => {
+            close();
+            onPick(target);
+        });
+        return button;
+    };
+    const cancel = el("button", { type: "button", class: "btn", text: "やめる" });
+    cancel.addEventListener("click", close);
+    const groups: HTMLElement[] = [];
+    if (targets.gameRunning) {
+        groups.push(
+            el("div", { class: "target-group" }, [
+                el("span", { class: "panel-title", text: "League of Legends" }),
+                option("LoLの試合画面", "ゲームのウィンドウと音を録画します", { kind: "game" }),
+            ]),
+        );
+    }
+    groups.push(
+        el("div", { class: "target-group" }, [
+            el("span", { class: "panel-title", text: "画面全体" }),
+            ...targets.monitors.map((monitor) =>
+                option(
+                    monitor.name,
+                    `${monitor.width} × ${monitor.height}${monitor.primary ? "・メイン" : ""}`,
+                    { kind: "monitor", id: monitor.id, name: monitor.name },
+                ),
+            ),
+        ]),
+    );
+    if (targets.windows.length > 0) {
+        groups.push(
+            el("div", { class: "target-group" }, [
+                el("span", { class: "panel-title", text: "ウィンドウ（ブラウザならその時に表示しているタブ）" }),
+                ...targets.windows.map((window) =>
+                    option(window.title, window.exe, { kind: "window", hwnd: window.hwnd, title: window.title }),
+                ),
+            ]),
+        );
+    }
+    open([
+        el("h2", { text: "何を録画しますか？" }),
+        el("p", { class: "muted small", text: "画面全体やウィンドウを録画するときは、PCの音とマイクを録音します。" }),
+        el("div", { class: "targets" }, groups),
+        el("div", { class: "modal-actions" }, [cancel]),
+    ]);
+}
+
 export function confirmDelete(name: string, askAgain: boolean, onConfirm: (dontAskAgain: boolean) => void): void {
     const checkbox = el("input", { type: "checkbox", id: "dont-ask" });
     const cancel = el("button", { type: "button", class: "btn", text: "やめる" });
-    const remove = el("button", { type: "button", class: "btn danger", text: "削除する" });
+    const remove = el("button", { type: "button", class: "btn danger", text: "ゴミ箱に移動" });
     cancel.addEventListener("click", close);
     remove.addEventListener("click", () => {
         close();
@@ -35,7 +101,7 @@ export function confirmDelete(name: string, askAgain: boolean, onConfirm: (dontA
     });
     const nodes: (HTMLElement | null)[] = [
         el("h2", { text: "動画を削除しますか？" }),
-        el("p", { text: `「${name}」を削除します。元には戻せません。ハイライトやクリップは別の動画なので、消さずに残ります。` }),
+        el("p", { text: `「${name}」をゴミ箱に移動します。ゴミ箱から元に戻せます。ハイライトやクリップは別の動画なので残ります。` }),
         askAgain ? el("label", { class: "check" }, [checkbox, "次からは確認しない"]) : null,
         el("div", { class: "modal-actions" }, [cancel, remove]),
     ];
