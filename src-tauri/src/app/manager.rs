@@ -148,18 +148,20 @@ impl AppManager for AppHandle {
 
         let settings = self.state::<SettingsWrapper>();
         let autostart_manager = self.autolaunch();
+        let uses_tasks = crate::elevation::sync_tasks(settings.run_as_admin(), settings.autostart());
+        let wanted = settings.autostart() && !uses_tasks;
 
         match autostart_manager.is_enabled() {
             Ok(autostart_enabled) => {
-                if settings.autostart() != autostart_enabled {
-                    let result = if settings.autostart() {
+                if wanted != autostart_enabled {
+                    let result = if wanted {
                         autostart_manager.enable()
                     } else {
                         autostart_manager.disable()
                     };
 
                     if let Err(error) = result {
-                        log::warn!("failed to set autostart to {}: {error:?}", settings.autostart());
+                        log::warn!("failed to set autostart to {wanted}: {error:?}");
                     }
                 }
             }

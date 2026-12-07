@@ -159,6 +159,7 @@ export type Settings = {
     recordAudio: "NONE" | "APPLICATION" | "SYSTEM" | "ALL";
     onlyRecordRanked: boolean;
     autostart: boolean;
+    runAsAdmin: boolean;
     maxRecordingAgeDays: number | null;
     maxRecordingsSizeGb: number | null;
     confirmDelete: boolean;

@@ -6,6 +6,7 @@
 mod app;
 mod commands;
 mod constants;
+mod elevation;
 mod filewatcher;
 mod generate_bindings;
 mod postprocess;
@@ -18,6 +19,10 @@ fn main() {
     use app::{AppManager, AppWindow, WindowManager};
     use state::{CurrentlyRecording, Shutdown, TrayState, WindowState};
     use tauri::Manager;
+
+    if elevation::relaunch_if_needed() {
+        return;
+    }
 
     #[cfg(feature = "tokio-console")]
     console_subscriber::init();

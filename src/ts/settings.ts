@@ -317,6 +317,12 @@ export class SettingsView {
             ),
             el("p", { class: "muted small", text: "空欄にすると制限しません。お気に入りに入れた録画は自動では消しません。" }),
             this.toggle("PCの起動時に自動で起動", settings.autostart, (value) => this.update((s) => (s.autostart = value))),
+            this.toggle(
+                "管理者として起動",
+                settings.runAsAdmin,
+                (value) => this.update((s) => (s.runAsAdmin = value)),
+                "試合中に Alt+X を効かせるのに必要です。変更は次の起動から反映されます",
+            ),
             this.toggle("削除する前に確認する", settings.confirmDelete, (value) => this.update((s) => (s.confirmDelete = value))),
         ];
     }
