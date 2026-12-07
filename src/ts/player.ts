@@ -301,7 +301,7 @@ export class Player {
         const black = await commands.checkBlackVideo(videoId);
         if (!black || token !== this.loadToken) return;
         this.showError(
-            "この録画は映像が真っ黒です。設定の「画面の取り込み方式」を「ウィンドウ」にして、LoLをボーダーレスかウィンドウモードで遊ぶと映るようになります。",
+            "この録画は映像が真っ黒です。LoL をボーダーレスかウィンドウモードで遊ぶと映るようになります（フルスクリーンでは録画できません）。",
         );
     }
 

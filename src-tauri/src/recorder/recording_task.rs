@@ -193,11 +193,7 @@ impl RecordingTask {
         let mut settings = RecorderSettings::new(window, window_size, output_resolution, &filename_path);
         settings.set_framerate(settings_state.get_framerate());
         settings.set_rate_control(RateControl::CQP(settings_state.get_encoding_quality()));
-        settings.set_capture_method(if monitor_id.is_some() {
-            libobs_recorder::settings::CaptureMethod::Window
-        } else {
-            settings_state.capture_method()
-        });
+        settings.set_capture_method(libobs_recorder::settings::CaptureMethod::Window);
         if let Some(monitor_id) = monitor_id {
             settings.set_monitor(monitor_id);
         }

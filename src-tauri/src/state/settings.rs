@@ -5,7 +5,7 @@ use std::sync::RwLock;
 use std::{fmt, fs};
 
 use anyhow::Result;
-use libobs_recorder::settings::{AudioSource, CaptureMethod, Framerate, StdResolution};
+use libobs_recorder::settings::{AudioSource, Framerate, StdResolution};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use tauri::{async_runtime, AppHandle, Manager};
@@ -241,10 +241,6 @@ impl SettingsWrapper {
         self.0.read().unwrap().record_applications.clone()
     }
 
-    pub fn capture_method(&self) -> CaptureMethod {
-        self.0.read().unwrap().capture_method
-    }
-
     pub fn auto_highlight(&self) -> bool {
         self.0.read().unwrap().auto_highlight
     }
@@ -305,7 +301,6 @@ pub struct Settings {
     record_game_audio: bool,
     record_microphone: bool,
     record_applications: Vec<String>,
-    capture_method: CaptureMethod,
     auto_highlight: bool,
     highlight_before_secs: u32,
     highlight_after_secs: u32,
@@ -386,7 +381,6 @@ impl Default for Settings {
             record_game_audio: true,
             record_microphone: true,
             record_applications: default_record_applications(),
-            capture_method: CaptureMethod::Window,
             auto_highlight: true,
             highlight_before_secs: DEFAULT_HIGHLIGHT_BEFORE_SECS,
             highlight_after_secs: DEFAULT_HIGHLIGHT_AFTER_SECS,
@@ -471,9 +465,6 @@ impl<'de> Deserialize<'de> for Settings {
                         "recordApplications" => {
                             settings.record_applications =
                                 map.next_value().unwrap_or_else(|_| default_record_applications());
-                        }
-                        "captureMethod" => {
-                            settings.capture_method = map.next_value().unwrap_or(CaptureMethod::Window);
                         }
                         "autoHighlight" => settings.auto_highlight = map.next_value().unwrap_or(true),
                         "highlightBeforeSecs" => {

@@ -525,7 +525,7 @@ dependencies = [
 [[package]]
 name = "build-helper"
 version = "0.1.0"
-source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#a0b59c4f90178d52307a55dbdf6668144c412a3d"
+source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#2ed81d18f4da5c7dc51c09c9285637edb52ea63c"
 dependencies = [
  "fs_extra",
 ]
@@ -2335,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "intprocess-recorder"
 version = "0.1.0"
-source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#a0b59c4f90178d52307a55dbdf6668144c412a3d"
+source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#2ed81d18f4da5c7dc51c09c9285637edb52ea63c"
 dependencies = [
  "libobs-sys",
  "serde",
@@ -2345,7 +2345,7 @@ dependencies = [
 [[package]]
 name = "ipc-link"
 version = "0.1.0"
-source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#a0b59c4f90178d52307a55dbdf6668144c412a3d"
+source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#2ed81d18f4da5c7dc51c09c9285637edb52ea63c"
 dependencies = [
  "intprocess-recorder",
  "log",
@@ -2655,7 +2655,7 @@ dependencies = [
 [[package]]
 name = "libobs-recorder"
 version = "2.0.0"
-source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#a0b59c4f90178d52307a55dbdf6668144c412a3d"
+source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#2ed81d18f4da5c7dc51c09c9285637edb52ea63c"
 dependencies = [
  "intprocess-recorder",
  "ipc-link",
@@ -2664,7 +2664,7 @@ dependencies = [
 [[package]]
 name = "libobs-sys"
 version = "0.1.0"
-source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#a0b59c4f90178d52307a55dbdf6668144c412a3d"
+source = "git+https://github.com/kanmomosan9-web/libobs-recorder.git?branch=lol-recorder#2ed81d18f4da5c7dc51c09c9285637edb52ea63c"
 dependencies = [
  "build-helper",
 ]
