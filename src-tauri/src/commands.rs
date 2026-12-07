@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::fs::metadata;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use tauri::{async_runtime, AppHandle, Manager, State};
 
@@ -222,13 +221,7 @@ fn fetch_deferred_in_background(app_handle: AppHandle, videos: Vec<PathBuf>) {
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn open_recordings_folder(state: State<SettingsWrapper>) {
-    if let Err(e) = state
-        .get_recordings_path()
-        .canonicalize()
-        .and_then(|path| Command::new("explorer").arg(path).spawn())
-    {
-        log::error!("failed to open recordings-folder: {e:?}");
-    }
+    crate::reveal::open_folder(&state.get_recordings_path());
 }
 
 #[cfg_attr(test, specta::specta)]
@@ -405,14 +398,10 @@ pub fn show_in_folder(path: PathBuf, settings: State<SettingsWrapper>) {
         log::warn!("refused to open path outside the recordings folder: {}", path.display());
         return;
     }
-    let path: PathBuf = path.components().collect();
-    let result = if path.is_file() {
-        Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+    if path.is_file() {
+        crate::reveal::reveal(&path);
     } else {
-        Command::new("explorer").arg(&path).spawn()
-    };
-    if let Err(e) = result {
-        log::error!("failed to open explorer: {e:?}");
+        crate::reveal::open_folder(&path);
     }
 }
 

@@ -163,6 +163,18 @@ export class Player {
         return this.recording?.videoId ?? null;
     }
 
+    public position(): number {
+        return this.video.currentTime;
+    }
+
+    public seekTo(time: number): void {
+        const apply = () => {
+            this.video.currentTime = Math.min(time, this.duration() || time);
+        };
+        if (this.video.readyState >= 1) apply();
+        else this.video.addEventListener("loadedmetadata", apply, { once: true });
+    }
+
     public async open(recording: Recording): Promise<void> {
         const token = ++this.loadToken;
         this.release();

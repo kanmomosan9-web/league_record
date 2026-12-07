@@ -13,6 +13,7 @@ mod manual;
 mod names;
 mod postprocess;
 mod recorder;
+mod reveal;
 mod state;
 mod status_overlay;
 mod trash;

@@ -119,14 +119,29 @@ fn replace(slot: &Mutex<Option<Chord>>, chord: Option<&str>) {
 fn poll_hotkeys(app_handle: &AppHandle) {
     let mut status_was_down = false;
     let mut marker_was_down = false;
+    let mut ticks: u32 = 0;
+    let mut in_game = false;
     loop {
         std::thread::sleep(POLL_INTERVAL);
+        ticks = ticks.wrapping_add(1);
+        if ticks % 20 == 0 {
+            in_game = crate::recorder::get_lol_window().is_some();
+            if !in_game {
+                close(app_handle);
+            }
+        }
 
         let status = *STATUS_CHORD.lock().unwrap();
         let marker = *MARKER_CHORD.lock().unwrap();
 
         let marker_down = marker.is_some_and(is_down);
         let status_down = !marker_down && status.is_some_and(is_down);
+
+        if !in_game {
+            status_was_down = status_down;
+            marker_was_down = marker_down;
+            continue;
+        }
 
         if marker_down && !marker_was_down {
             let recording = RECORDING_SINCE.lock().unwrap().is_some();
@@ -236,6 +251,12 @@ fn flash(app_handle: &AppHandle, text: &str) {
     if let Some(window) = app_handle.get_webview_window(LABEL) {
         let payload = serde_json::to_string(text).unwrap_or_default();
         _ = window.eval(format!("window.__flash && window.__flash({payload})"));
+    }
+}
+
+fn close(app_handle: &AppHandle) {
+    if let Some(window) = app_handle.get_webview_window(LABEL) {
+        _ = window.close();
     }
 }
 

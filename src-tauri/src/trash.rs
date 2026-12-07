@@ -63,7 +63,22 @@ fn video_in(dir: &Path) -> Option<PathBuf> {
 }
 
 fn read_info(dir: &Path) -> Option<Info> {
-    serde_json::from_str(&fs::read_to_string(dir.join(INFO_FILE)).ok()?).ok()
+    if let Some(info) = fs::read_to_string(dir.join(INFO_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+    {
+        return Some(info);
+    }
+    let video = video_in(dir)?;
+    let deleted_at = fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or_else(now_ms, |duration| duration.as_millis() as u64);
+    Some(Info {
+        video_id: video.file_name()?.to_string_lossy().into_owned(),
+        deleted_at,
+    })
 }
 
 pub fn expires_at(deleted_at: u64, days: u64) -> u64 {
@@ -169,18 +184,31 @@ pub fn restore(root: &Path, id: &str) -> Result<String> {
     })
 }
 
-pub fn delete(root: &Path, id: &str) -> Result<()> {
-    let dir = entry_dir(root, id)?;
+fn remove_entry(dir: &Path) -> Result<()> {
+    if let Some(video) = video_in(dir) {
+        fs::remove_file(video)?;
+    }
     fs::remove_dir_all(dir)?;
     Ok(())
 }
 
+pub fn delete(root: &Path, id: &str) -> Result<()> {
+    remove_entry(&entry_dir(root, id)?)
+}
+
 pub fn empty(root: &Path) -> Result<()> {
-    let dir = trash_dir(root);
-    if dir.is_dir() {
-        fs::remove_dir_all(dir)?;
+    let Ok(read_dir) = fs::read_dir(trash_dir(root)) else {
+        return Ok(());
+    };
+    let mut failed = None;
+    for entry in read_dir.flatten() {
+        if entry.path().is_dir() {
+            if let Err(e) = remove_entry(&entry.path()) {
+                failed = Some(e);
+            }
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 pub fn purge_expired(root: &Path, days: u64) {
@@ -192,7 +220,7 @@ pub fn purge_expired(root: &Path, days: u64) {
         let dir = entry.path();
         let Some(info) = read_info(&dir) else { continue };
         if now >= expires_at(info.deleted_at, days) {
-            if let Err(e) = fs::remove_dir_all(&dir) {
+            if let Err(e) = remove_entry(&dir) {
                 log::warn!("failed to empty trash entry {}: {e}", dir.display());
             }
         }

@@ -141,7 +141,15 @@ fn rename_finished_recording(app_handle: &AppHandle, video: &Path, metadata: &Ga
     let new_name = target.file_name()?.to_string_lossy().into_owned();
     for _ in 0..15 {
         match action::rename_recording(video.to_path_buf(), new_name.clone()) {
-            Ok(true) => return Some(target),
+            Ok(true) => {
+                if let Some(old_name) = video.file_name() {
+                    let payload = serde_json::json!({ "from": old_name.to_string_lossy(), "to": new_name });
+                    if let Err(e) = tauri::Emitter::emit(app_handle, "video-renamed", payload) {
+                        log::warn!("failed to send rename event: {e}");
+                    }
+                }
+                return Some(target);
+            }
             Ok(false) => return None,
             Err(e) => {
                 log::warn!("recording not renamed yet: {e}");

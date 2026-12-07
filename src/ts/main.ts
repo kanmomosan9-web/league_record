@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 import { commands, type Recording } from "./bindings";
@@ -200,9 +201,21 @@ async function main(): Promise<void> {
         await library.reload();
         const current = player.current();
         if (current && !library.find(current)) {
-            player.release();
-            showView(returnView);
+            window.setTimeout(async () => {
+                if (player.current() !== current) return;
+                await library.reload();
+                if (library.find(current)) return;
+                player.release();
+                showView(returnView);
+            }, 3000);
         }
+    });
+    void listen<{ from: string; to: string }>("video-renamed", async ({ payload }) => {
+        await library.reload();
+        if (player.current() !== payload.from) return;
+        const position = player.position();
+        await openPlayer(payload.to);
+        player.seekTo(position);
     });
     listeners.listen_app("MetadataChanged", async ({ payload }) => {
         await library.reload();
