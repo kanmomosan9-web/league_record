@@ -6,7 +6,8 @@
       "assetProtocol": {
         "scope": [
           "**/*.json",
-          "**/*.mp4"
+          "**/*.mp4",
+          "**/*.m4a"
         ],
         "enable": true
       }
@@ -27,7 +28,8 @@
     "resources": {
       "target/libobs": "libobs",
       "../licenses/*": "licenses/",
-      "../LICENSE.txt": "LICENSE.txt"
+      "../LICENSE.txt": "LICENSE.txt",
+      "target/ffmpeg/ffmpeg.exe": "ffmpeg.exe"
     },
     "shortDescription": "LoL専用の軽量自動録画",
     "longDescription": "League of Legendsの試合を自動で録画して振り返るアプリ",

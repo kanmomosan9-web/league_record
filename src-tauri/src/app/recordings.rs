@@ -152,12 +152,14 @@ pub mod action {
 
         fs::rename(&recording_path, &new_recording_path)?;
         fs::rename(&metadata_path, &new_metadata_path)?;
+        crate::postprocess::rename_sidecars(&recording_path, &new_recording_path);
 
         Ok(true)
     }
 
     pub fn delete_recording(recording: PathBuf) -> Result<()> {
         fs::remove_file(&recording)?;
+        crate::postprocess::delete_sidecars(&recording);
 
         let mut metadata_file = recording;
         metadata_file.set_extension("json");

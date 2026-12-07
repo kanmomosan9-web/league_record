@@ -166,31 +166,12 @@ impl AppManager for AppHandle {
     }
 
     fn update_hightlight_hotkey(&self) {
-        use std::sync::Arc;
-        use std::time::Duration;
         use tauri::{Emitter, EventTarget};
 
-        _ = self.run_on_main_thread({
-            let app_handle = self.clone();
-            move || {
-                let keylistener = app_handle.state::<windows_key_listener::KeyListener>();
-                keylistener.unlisten();
-                if let Some(hotkey) = app_handle.state::<SettingsWrapper>().hightlight_hotkey() {
-                    if let Err(e) = keylistener.listen(
-                        &hotkey,
-                        Duration::from_millis(200),
-                        Arc::new({
-                            let app_handle = app_handle.clone();
-                            move || {
-                                let _ = app_handle.emit_to(EventTarget::App, "shortcut-event", "");
-                                true
-                            }
-                        }),
-                    ) {
-                        log::error!("failed to register key-listener: {e}");
-                    }
-                }
-            }
+        let app_handle = self.clone();
+        let hotkey = self.state::<SettingsWrapper>().hightlight_hotkey();
+        crate::status_overlay::set_marker_hotkey(hotkey.as_deref(), move || {
+            let _ = app_handle.emit_to(EventTarget::App, "shortcut-event", "");
         });
     }
 }

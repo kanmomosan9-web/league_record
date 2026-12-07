@@ -16,6 +16,16 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Download ffmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dl
+          New-Item -ItemType Directory -Force src-tauri/target/ffmpeg | Out-Null
+          Copy-Item (Get-ChildItem ffmpeg-dl -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName src-tauri/target/ffmpeg/ffmpeg.exe
+          $license = Get-ChildItem ffmpeg-dl -Recurse -Filter LICENSE.txt | Select-Object -First 1
+          if ($license) { Copy-Item $license.FullName licenses/ffmpeg_LICENSE.txt }
+
       - run: bun install --linker=isolated
       - run: bun run --bun tauri build
 

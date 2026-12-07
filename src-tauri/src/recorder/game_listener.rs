@@ -228,6 +228,13 @@ impl GameListener {
                                 log::error!("GameListener failed to send event: {e}");
                             }
                         }
+
+                        let video_path = metadata_filepath.with_extension("mp4");
+                        let app_handle = ctx.app_handle.clone();
+                        _ = async_runtime::spawn_blocking(move || {
+                            crate::postprocess::after_game(&app_handle, &video_path)
+                        })
+                        .await;
                     });
 
                     State::Idle

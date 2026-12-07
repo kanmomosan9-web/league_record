@@ -47,23 +47,23 @@ impl SettingsWrapper {
             return;
         };
         let mut settings = serde_json::from_str::<Settings>(json.as_str()).unwrap_or_default();
+        Self::resolve_recordings_folder(&mut settings, app_handle);
 
-        // if recordings_folder is relative the path gets appened to the system video directory
+        *self.0.write().unwrap() = settings;
+        self.write_to_file(settings_file);
+    }
+
+    fn resolve_recordings_folder(settings: &mut Settings, app_handle: &AppHandle) {
         if settings.recordings_folder.is_relative() {
             settings.recordings_folder = app_handle
                 .path()
                 .video_dir()
                 .expect("video_dir doesn't exist")
-                .join(settings.recordings_folder);
+                .join(&settings.recordings_folder);
         }
         if fs::create_dir_all(settings.recordings_folder.as_path()).is_err() {
             log::error!("unable to create recordings_folder");
         }
-
-        *self.0.write().unwrap() = settings;
-        // write parsed settings back to file so the internal settings and the content of the file stay in sync
-        // to avoid confusing the user when editing the file
-        self.write_to_file(settings_file);
     }
 
     pub fn write_to_file(&self, settings_path: &Path) {
@@ -73,77 +73,80 @@ impl SettingsWrapper {
         }
     }
 
+    pub fn snapshot(&self) -> Settings {
+        self.0.read().unwrap().clone()
+    }
+
+    pub fn update(&self, app_handle: &AppHandle, mut settings: Settings) {
+        let old = self.snapshot();
+        Self::resolve_recordings_folder(&mut settings, app_handle);
+        *self.0.write().unwrap() = settings;
+        self.write_to_file(app_handle.state::<SettingsFile>().get());
+        log::info!("Settings updated: {:?}", self.0.read().unwrap());
+        self.apply_changes(app_handle, &old);
+    }
+
     pub fn let_user_edit_settings(app_handle: &AppHandle) {
         let app_handle = app_handle.clone();
 
-        // spawn a separate thread to avoid blocking the main thread with Command::status()
         async_runtime::spawn_blocking(move || {
             let settings_file = app_handle.state::<SettingsFile>();
             let settings_file = settings_file.get();
 
             if SettingsWrapper::ensure_settings_exist(settings_file) {
                 let settings = app_handle.state::<SettingsWrapper>();
-                let old_recordings_path = settings.get_recordings_path();
-                let old_marker_flags = settings.get_marker_flags();
-                let old_log = settings.debug_log();
-                let old_hightlight_hotkey = settings.hightlight_hotkey();
-                let old_status_hotkey = settings.status_hotkey();
+                let old = settings.snapshot();
 
-                // hardcode 'notepad' since league_record currently only works on windows anyways
                 if let Err(e) = Command::new("notepad").arg(settings_file).status() {
                     log::error!("failed to start text editor: {e}");
                     return;
                 }
 
-                // reload settings from settings.json
                 settings.load_from_file(settings_file, &app_handle);
                 log::info!("Settings updated: {:?}", settings.inner());
-
-                // check and update autostart if necessary
-                app_handle.sync_autostart();
-
-                // add / remove logs plugin if needed
-                if old_log != settings.debug_log() {
-                    if settings.debug_log() {
-                        if app_handle.add_log_plugin().is_err() {
-                            // retry
-                            app_handle.remove_log_plugin();
-                            _ = app_handle.add_log_plugin();
-                        }
-                    } else {
-                        app_handle.remove_log_plugin();
-                    }
-                }
-
-                // check if UI window needs to be updated
-                let recordings_path = settings.get_recordings_path();
-                if recordings_path != old_recordings_path {
-                    filewatcher::replace(&app_handle, &recordings_path);
-                    if let Err(e) = app_handle.send_event(AppEvent::RecordingsChanged { payload: () }) {
-                        log::error!("failed to emit 'recordings_changed' event: {e}");
-                    }
-                }
-
-                let marker_flags = settings.get_marker_flags();
-                if marker_flags != old_marker_flags {
-                    if let Err(e) = app_handle.send_event(AppEvent::MarkerflagsChanged { payload: () }) {
-                        log::error!("failed to emit 'markerflags_changed' event: {e}");
-                    }
-                }
-
-                let hightlight_hotkey = settings.hightlight_hotkey();
-                if hightlight_hotkey != old_hightlight_hotkey {
-                    app_handle.update_hightlight_hotkey();
-                }
-
-                let status_hotkey = settings.status_hotkey();
-                if status_hotkey != old_status_hotkey {
-                    crate::status_overlay::set_hotkey(status_hotkey.as_deref());
-                }
-
-                app_handle.cleanup_recordings();
+                settings.apply_changes(&app_handle, &old);
             }
         });
+    }
+
+    fn apply_changes(&self, app_handle: &AppHandle, old: &Settings) {
+        app_handle.sync_autostart();
+
+        if old.debug_log != self.debug_log() {
+            if self.debug_log() {
+                if app_handle.add_log_plugin().is_err() {
+                    app_handle.remove_log_plugin();
+                    _ = app_handle.add_log_plugin();
+                }
+            } else {
+                app_handle.remove_log_plugin();
+            }
+        }
+
+        let recordings_path = self.get_recordings_path();
+        if recordings_path != old.recordings_folder {
+            filewatcher::replace(app_handle, &recordings_path);
+            if let Err(e) = app_handle.send_event(AppEvent::RecordingsChanged { payload: () }) {
+                log::error!("failed to emit 'recordings_changed' event: {e}");
+            }
+        }
+
+        if self.get_marker_flags() != old.marker_flags {
+            if let Err(e) = app_handle.send_event(AppEvent::MarkerflagsChanged { payload: () }) {
+                log::error!("failed to emit 'markerflags_changed' event: {e}");
+            }
+        }
+
+        if self.hightlight_hotkey() != old.hightlight_hotkey {
+            app_handle.update_hightlight_hotkey();
+        }
+
+        let status_hotkey = self.status_hotkey();
+        if status_hotkey != old.status_hotkey {
+            crate::status_overlay::set_hotkey(status_hotkey.as_deref());
+        }
+
+        app_handle.cleanup_recordings();
     }
 
     pub fn get_recordings_path(&self) -> PathBuf {
@@ -230,6 +233,22 @@ impl SettingsWrapper {
         self.0.read().unwrap().record_applications.clone()
     }
 
+    pub fn auto_highlight(&self) -> bool {
+        self.0.read().unwrap().auto_highlight
+    }
+
+    pub fn highlight_options(&self) -> HighlightOptions {
+        let settings = self.0.read().unwrap();
+        HighlightOptions {
+            before_secs: settings.highlight_before_secs as f64,
+            after_secs: settings.highlight_after_secs as f64,
+            kills: settings.highlight_kills,
+            assists: settings.highlight_assists,
+            deaths: settings.highlight_deaths,
+            objectives: settings.highlight_objectives,
+        }
+    }
+
     pub fn ensure_settings_exist(settings_file: &Path) -> bool {
         if !settings_file.is_file() {
             // get directory of settings file
@@ -272,6 +291,23 @@ pub struct Settings {
     record_game_audio: bool,
     record_microphone: bool,
     record_applications: Vec<String>,
+    auto_highlight: bool,
+    highlight_before_secs: u32,
+    highlight_after_secs: u32,
+    highlight_kills: bool,
+    highlight_assists: bool,
+    highlight_deaths: bool,
+    highlight_objectives: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HighlightOptions {
+    pub before_secs: f64,
+    pub after_secs: f64,
+    pub kills: bool,
+    pub assists: bool,
+    pub deaths: bool,
+    pub objectives: bool,
 }
 
 const DEFAULT_UPDATE_CHECK: bool = true;
@@ -283,6 +319,8 @@ const DEFAULT_AUTOSTART: bool = false;
 const DEFAULT_MAX_RECORDING_AGE_DAYS: Option<u64> = None;
 const DEFAULT_MAX_RECORDINGS_SIZE_GB: Option<u64> = None;
 const DEFAULT_CONFIRM_DELETE: bool = true;
+const DEFAULT_HIGHLIGHT_BEFORE_SECS: u32 = 5;
+const DEFAULT_HIGHLIGHT_AFTER_SECS: u32 = 3;
 
 #[inline]
 fn default_recordings_folder() -> PathBuf {
@@ -331,6 +369,13 @@ impl Default for Settings {
             record_game_audio: true,
             record_microphone: true,
             record_applications: default_record_applications(),
+            auto_highlight: true,
+            highlight_before_secs: DEFAULT_HIGHLIGHT_BEFORE_SECS,
+            highlight_after_secs: DEFAULT_HIGHLIGHT_AFTER_SECS,
+            highlight_kills: true,
+            highlight_assists: true,
+            highlight_deaths: false,
+            highlight_objectives: false,
         }
     }
 }
@@ -409,6 +454,19 @@ impl<'de> Deserialize<'de> for Settings {
                             settings.record_applications =
                                 map.next_value().unwrap_or_else(|_| default_record_applications());
                         }
+                        "autoHighlight" => settings.auto_highlight = map.next_value().unwrap_or(true),
+                        "highlightBeforeSecs" => {
+                            settings.highlight_before_secs =
+                                map.next_value().unwrap_or(DEFAULT_HIGHLIGHT_BEFORE_SECS).min(60);
+                        }
+                        "highlightAfterSecs" => {
+                            settings.highlight_after_secs =
+                                map.next_value().unwrap_or(DEFAULT_HIGHLIGHT_AFTER_SECS).min(60);
+                        }
+                        "highlightKills" => settings.highlight_kills = map.next_value().unwrap_or(true),
+                        "highlightAssists" => settings.highlight_assists = map.next_value().unwrap_or(true),
+                        "highlightDeaths" => settings.highlight_deaths = map.next_value().unwrap_or(false),
+                        "highlightObjectives" => settings.highlight_objectives = map.next_value().unwrap_or(false),
                         "statusHotkey" => {
                             settings.status_hotkey = map.next_value().unwrap_or_else(|_| default_status_hotkey());
                         }

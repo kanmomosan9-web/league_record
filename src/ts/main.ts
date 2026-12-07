@@ -1,454 +1,157 @@
-import videojs from "video.js";
-import type Player from "video.js/dist/types/player";
-import { type MarkerOptions, MarkersPlugin, type Settings } from "@fffffffxxxxxxx/videojs-markers";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { join, sep } from "@tauri-apps/api/path";
-
-import { commands, type GameEvent, type MarkerFlags } from "./bindings";
+import { commands, type Recording } from "./bindings";
+import { byId } from "./dom";
+import { displayTitle, videoName } from "./game";
+import { Library } from "./library";
 import ListenerManager from "./listeners";
-import UI from "./ui";
-import { splitRight, UnreachableError } from "./util";
+import * as modal from "./modal";
+import { Player } from "./player";
+import { SettingsView } from "./settings";
 
-// sets the time a marker jumps to before the actual event happens
-// jumps to (eventTime - EVENT_DELAY) when a marker is clicked
-const EVENT_DELAY = 2;
+type View = "library" | "highlights" | "player" | "settings";
 
-const ui = new UI(videojs);
+let currentView: View = "library";
 
-type RecordingEvents = {
-    participantId: number;
-    recordingOffset: number;
-    events: Array<GameEvent>;
-};
+const library = new Library({
+    open: (videoId) => void openPlayer(videoId),
+    remove: (recording) => void removeRecording(recording),
+    favorite: toggleFavorite,
+});
 
-type HighlightEvents = {
-    recordingOffset: number;
-    events: Array<number>;
-};
+const player = new Player({
+    back: () => showView("library"),
+    remove: (recording) => void removeRecording(recording),
+    rename: (recording) => renameRecording(recording),
+    favorite: toggleFavorite,
+});
 
-let currentEvents: RecordingEvents | null = null;
-let highlightEvents: HighlightEvents | null = null;
+const settingsView = new SettingsView();
 
-const VIDEO_JS_OPTIONS = {
-    aspectRatio: "16:9",
-    playbackRates: [0.5, 1, 1.5, 2],
-    autoplay: false,
-    controls: true,
-    preload: "auto",
-    enableSourceset: true,
-    notSupportedMessage: " ",
-};
+function showView(view: View): void {
+    if (currentView === "player" && view !== "player") player.release();
+    currentView = view;
+    byId("view-library").hidden = view !== "library" && view !== "highlights";
+    byId("view-player").hidden = view !== "player";
+    byId("view-settings").hidden = view !== "settings";
+    for (const item of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
+        const target = item.dataset.view;
+        const active = target === view || (view === "player" && target === "library");
+        item.classList.toggle("active", active);
+    }
+    if (view === "library" || view === "highlights") library.showHighlights(view === "highlights");
+    if (view === "settings") void settingsView.show();
+}
 
-const player = videojs("video_player", VIDEO_JS_OPTIONS) as Player & {
-    markers: (settings?: Settings) => MarkersPlugin;
-};
+async function openPlayer(videoId: string): Promise<void> {
+    const recording = library.find(videoId);
+    if (!recording) return;
+    showView("player");
+    await player.open(recording);
+}
 
-console.log(MarkersPlugin);
+async function toggleFavorite(videoId: string): Promise<void> {
+    await commands.toggleFavorite(videoId);
+    await library.reload();
+    const recording = library.find(videoId);
+    if (recording) await player.refresh(recording);
+}
 
-await main();
-async function main() {
-    // disable right click menu
-    addEventListener("contextmenu", (event) => event.preventDefault());
-
-    // configure and start marker plugin
-    player.markers({
-        markerTip: {
-            display: true,
-            innerHtml: (marker) => marker.text ?? "",
-        },
-        markerStyle: {
-            minWidth: "6px",
-            maxWidth: "16px",
-            borderRadius: "0%",
-        },
-    });
-
-    player.on("sourceset", ({ src }: { src: string }) => {
-        // if src is a blank string that means no recording is selected
-        if (src === "") {
-            player.markers().removeAll();
-            ui.setVideoDescription("", "No recording selected!");
-            ui.setActiveVideoId(null);
-
-            // make sure the bigplaybutton and controlbar are hidden
-            ui.showBigPlayButton(false);
-            player.controls(false);
-        } else {
-            // split src ('https://asset.localhost/{path_to_file}') at the last '/' to get the video path from the src
-            // to get the videoId split path/to/file.mp4 at the last directory separator which can be '/' or '\' (=> sep)
-            // since videoId has to be a valid filename and filenames can't contain '/' this works always
-            const videoPath = decodeURIComponent(splitRight(src, "/"));
-            const videoId = splitRight(videoPath, sep());
-            ui.setActiveVideoId(videoId);
-            setMetadata(videoId);
-
-            // re-show the bigplaybutton and controlbar when a new video src is set
-            ui.showBigPlayButton(true);
-            player.controls(true);
+async function removeRecording(recording: Recording): Promise<void> {
+    const remove = async () => {
+        if (player.current() === recording.videoId) {
+            player.release();
+            showView("library");
         }
-    });
-
-    // add events to html elements
-    ui.setRecordingsFolderBtnOnClickHandler(commands.openRecordingsFolder);
-    ui.setCheckboxOnClickHandler(() => {
-        changeMarkers();
-        commands.setMarkerFlags(ui.getMarkerFlags());
-    });
-    ui.setShowTimestampsOnClickHandler(showTimestamps);
-
-    // listen if the videojs player fills the whole window
-    // and keep the tauri fullscreen setting in sync
-    addEventListener("fullscreenchange", (_e) => ui.setFullscreen(!!document.fullscreenElement));
-
-    // handle keybord shortcuts
-    addEventListener("keydown", handleKeyboardEvents);
-
-    const listenerManager = new ListenerManager();
-    listenerManager.listen_app("RecordingsChanged", updateSidebar);
-    listenerManager.listen_app("MarkerflagsChanged", () =>
-        commands.getMarkerFlags().then((flags) => ui.setMarkerFlags(flags)),
-    );
-    listenerManager.listen_app("MetadataChanged", ({ payload }) => {
-        const activeVideoId = ui.getActiveVideoId();
-        if (activeVideoId !== null && payload.includes(activeVideoId)) {
-            // update metadata for currently selected recording
-            setMetadata(activeVideoId);
-        }
-    });
-
-    // load data
-    commands.getMarkerFlags().then(ui.setMarkerFlags);
-
-    const videoIds = await updateSidebar();
-    const firstVideo = videoIds[0];
-    if (firstVideo) {
-        void setVideo(firstVideo.videoId);
-        player.one("canplay", ui.showWindow);
+        const ok = await commands.deleteVideo(recording.videoId);
+        if (!ok) modal.message("削除できませんでした", "ファイルが使用中の可能性があります。少し待ってからもう一度試してください。");
+        await library.reload();
+    };
+    if (await commands.confirmDelete()) {
+        modal.confirmDelete(displayTitle(recording), true, async (dontAskAgain) => {
+            if (dontAskAgain) await commands.disableConfirmDelete();
+            await remove();
+        });
     } else {
-        void setVideo(null);
-        player.one("ready", ui.showWindow);
+        await remove();
     }
 }
 
-// --- SIDEBAR, VIDEO PLAYER, DESCRIPTION  ---
-
-// use this function to update the sidebar
-async function updateSidebar() {
-    const activeVideoId = ui.getActiveVideoId();
-
-    const [recordings, recordingsSize] = await Promise.all([
-        commands.getRecordingsList(),
-        commands.getRecordingsSize(),
-    ]);
-    ui.updateSideBar(recordingsSize, recordings, setVideo, commands.toggleFavorite, showRenameModal, showDeleteModal);
-
-    if (!ui.setActiveVideoId(activeVideoId)) {
-        void setVideo(null);
-    }
-
-    return recordings;
+function renameRecording(recording: Recording): void {
+    const taken = library.all().map((item) => videoName(item.videoId));
+    modal.rename(videoName(recording.videoId), taken, async (name) => {
+        const newVideoId = `${name}.mp4`;
+        const wasOpen = player.current() === recording.videoId;
+        if (wasOpen) player.release();
+        const ok = await commands.renameVideo(recording.videoId, newVideoId);
+        await library.reload();
+        if (!ok) modal.message("名前を変更できませんでした", "同じ名前のファイルがあるか、ファイルが使用中です。");
+        if (wasOpen) await openPlayer(ok ? newVideoId : recording.videoId);
+    });
 }
 
-// use this function to set the video (null => no video)
-async function setVideo(videoId: string | null) {
-    if (videoId === ui.getActiveVideoId()) {
+async function updateStatus(): Promise<void> {
+    try {
+        const recording = await commands.isRecording();
+        byId("status-dot").classList.toggle("rec", recording);
+        byId("status-text").textContent = recording ? "録画中" : "待機中";
+        byId("status-sub").textContent = recording ? "試合を録画しています" : "試合が始まると自動で録画します";
+    } catch {
+        byId("status-text").textContent = "状態を取得できません";
+    }
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+    if (settingsView.isCapturing()) {
+        settingsView.captureKey(event);
         return;
     }
-
-    if (videoId === null) {
-        player.src("");
-    } else {
-        const recordingsPath = await commands.getRecordingsPath();
-        player.src({ type: "video/mp4", src: convertFileSrc(await join(recordingsPath, videoId)) });
+    if (modal.isOpen()) {
+        if (event.key === "Escape") {
+            modal.close();
+            event.preventDefault();
+        }
+        return;
     }
+    const target = event.target as HTMLElement;
+    if (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") return;
+    if (currentView === "player" && player.handleKey(event)) event.preventDefault();
 }
 
-async function setMetadata(videoId: string) {
-    const data = await commands.getMetadata(videoId);
-    if (data && "Metadata" in data) {
-        ui.showMarkerFlags(true);
-        ui.setVideoDescriptionMetadata(data.Metadata);
-        currentEvents = {
-            participantId: data.Metadata.participantId,
-            recordingOffset: data.Metadata.ingameTimeRecStartOffset,
-            events: data.Metadata.events,
-        };
-        highlightEvents = {
-            recordingOffset: data.Metadata.ingameTimeRecStartOffset,
-            events: data.Metadata.highlights,
-        };
-    } else if (data && "Deferred" in data) {
-        ui.showMarkerFlags(false);
-        ui.setVideoDescription("", "No Data");
-        currentEvents = null;
-        highlightEvents = {
-            recordingOffset: data.Deferred.ingameTimeRecStartOffset,
-            events: data.Deferred.highlights,
-        };
-    } else {
-        ui.showMarkerFlags(false);
-        ui.setVideoDescription("", "No Data");
-        currentEvents = null;
-        highlightEvents = null;
+async function main(): Promise<void> {
+    addEventListener("contextmenu", (event) => event.preventDefault());
+    addEventListener("keydown", handleKeydown);
+
+    for (const item of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
+        item.addEventListener("click", () => showView(item.dataset.view as View));
     }
+    byId("open-folder").addEventListener("click", () => void commands.openRecordingsFolder());
 
-    changeMarkers();
-}
-
-function changeMarkers() {
-    const markers = new Array<MarkerOptions>();
-
-    if (highlightEvents !== null) {
-        for (const event of highlightEvents.events) {
-            markers.push(createMarker(event, highlightEvents.recordingOffset, "Highlight"));
-        }
-    }
-
-    if (currentEvents !== null) {
-        const checkbox = ui.getMarkerFlags();
-        const { participantId, recordingOffset } = currentEvents;
-
-        for (const event of currentEvents.events) {
-            const name = eventName(event, participantId, checkbox);
-            if (name === null) {
-                continue;
-            }
-            markers.push(createMarker(event.timestamp, recordingOffset, name));
-        }
-    }
-
-    player.markers().removeAll();
-    player.markers().add(markers);
-}
-
-type EventType =
-    | "Kill"
-    | "Death"
-    | "Assist"
-    | "Turret"
-    | "Inhibitor"
-    | "Voidgrub"
-    | "Herald"
-    | "Atakhan"
-    | "Baron"
-    | "Infernal-Dragon"
-    | "Ocean-Dragon"
-    | "Mountain-Dragon"
-    | "Cloud-Dragon"
-    | "Hextech-Dragon"
-    | "Chemtech-Dragon"
-    | "Elder-Dragon"
-    | "Highlight";
-
-function eventName(gameEvent: GameEvent, participantId: number, checkbox: MarkerFlags | null): EventType | null {
-    if ("ChampionKill" in gameEvent) {
-        if ((checkbox?.kill ?? true) && gameEvent.ChampionKill.killer_id === participantId) {
-            return "Kill";
-        }
-        if ((checkbox?.assist ?? true) && gameEvent.ChampionKill.assisting_participant_ids.includes(participantId)) {
-            return "Assist";
-        }
-        if ((checkbox?.death ?? true) && gameEvent.ChampionKill.victim_id === participantId) {
-            return "Death";
-        }
-    } else if ("BuildingKill" in gameEvent) {
-        if ((checkbox?.structure ?? true) && "TOWER_BUILDING" in gameEvent.BuildingKill.building_type) {
-            return "Turret";
-        }
-        if ((checkbox?.structure ?? true) && "INHIBITOR_BUILDING" in gameEvent.BuildingKill.building_type) {
-            return "Inhibitor";
-        }
-    } else if ("EliteMonsterKill" in gameEvent) {
-        const monsterType = gameEvent.EliteMonsterKill.monster_type;
-        if ((checkbox?.herald ?? true) && monsterType.monsterType === "HORDE") {
-            return "Voidgrub";
-        }
-        if ((checkbox?.herald ?? true) && monsterType.monsterType === "RIFTHERALD") {
-            return "Herald";
-        }
-        if ((checkbox?.atakhan ?? true) && monsterType.monsterType === "ATAKHAN") {
-            return "Atakhan";
-        }
-        if ((checkbox?.baron ?? true) && monsterType.monsterType === "BARON_NASHOR") {
-            return "Baron";
-        }
-        if ((checkbox?.dragon ?? true) && monsterType.monsterType === "DRAGON") {
-            switch (monsterType.monsterSubType) {
-                case "FIRE_DRAGON":
-                    return "Infernal-Dragon";
-                case "EARTH_DRAGON":
-                    return "Mountain-Dragon";
-                case "WATER_DRAGON":
-                    return "Ocean-Dragon";
-                case "AIR_DRAGON":
-                    return "Cloud-Dragon";
-                case "HEXTECH_DRAGON":
-                    return "Hextech-Dragon";
-                case "CHEMTECH_DRAGON":
-                    return "Chemtech-Dragon";
-                case "ELDER_DRAGON":
-                    return "Elder-Dragon";
-                default:
-                    throw new UnreachableError(monsterType.monsterSubType);
-            }
-        }
-    }
-
-    return null;
-}
-
-function createMarker(timestamp: number, recordingOffset: number, eventType: EventType): MarkerOptions {
-    return {
-        time: timestamp / 1000 - recordingOffset - EVENT_DELAY,
-        text: eventType,
-        class: eventType.toLowerCase(),
-        duration: 2 * EVENT_DELAY,
-    };
-}
-
-// --- MODAL ---
-
-async function showRenameModal(videoId: string) {
-    ui.showRenameModal(
-        videoId,
-        (await commands.getRecordingsList()).map((r) => r.videoId),
-        renameVideo,
-    );
-}
-
-async function renameVideo(videoId: string, newVideoId: string) {
-    const activeVideoId = ui.getActiveVideoId();
-
-    const ok = await commands.renameVideo(videoId, newVideoId);
-    if (ok) {
-        if (videoId === activeVideoId) {
-            const time = player.currentTime()!;
-            void updateSidebar();
-            setVideo(newVideoId).then(() => player.currentTime(time));
-        }
-    } else {
-        ui.showErrorModal("Error renaming video!");
-    }
-}
-
-function showDeleteModal(videoId: string) {
-    // eslint-disable-next-line always-return
-    commands.confirmDelete().then((confirmDelete) => {
-        if (confirmDelete) {
-            ui.showDeleteModal(videoId, deleteVideo);
-        } else {
-            deleteVideo(videoId);
+    const listeners = new ListenerManager();
+    listeners.listen_app("RecordingsChanged", async () => {
+        await library.reload();
+        const current = player.current();
+        if (current && !library.find(current)) {
+            player.release();
+            showView("library");
         }
     });
-}
-
-async function deleteVideo(videoId: string) {
-    if (videoId === ui.getActiveVideoId()) {
-        player.src(null);
-    }
-
-    const ok = await commands.deleteVideo(videoId);
-    if (!ok) {
-        ui.showErrorModal("Error deleting video!");
-    }
-}
-
-function showTimestamps() {
-    const timelineEvents = new Array<{ timestamp: number; text: string }>();
-
-    if (highlightEvents !== null) {
-        for (const event of highlightEvents.events) {
-            timelineEvents.push({ timestamp: event, text: `${formatTimestamp(event)} Highlight` });
+    listeners.listen_app("MetadataChanged", async ({ payload }) => {
+        await library.reload();
+        const current = player.current();
+        if (current && payload.includes(current)) {
+            const recording = library.find(current);
+            if (recording) await player.refresh(recording);
         }
-    }
+    });
+    listeners.listen_app("MarkerflagsChanged", async () => player.setFlags(await commands.getMarkerFlags()));
 
-    if (currentEvents !== null) {
-        for (const event of currentEvents.events) {
-            const name = eventName(event, currentEvents.participantId, null);
-            if (name !== null) {
-                const text = `${formatTimestamp(event.timestamp)} ${name}`;
-                const timestamp = event.timestamp;
-                timelineEvents.push({ timestamp, text });
-            }
-        }
-    }
+    await library.reload();
+    showView("library");
+    void updateStatus();
+    window.setInterval(() => void updateStatus(), 3000);
 
-    ui.showTimelineModal(
-        timelineEvents.toSorted((a, b) => a.timestamp - b.timestamp),
-        (secs) => player.currentTime(secs / 1000 - EVENT_DELAY),
-    );
+    await getCurrentWebviewWindow().show();
 }
 
-function formatTimestamp(timestamp: number): string {
-    let secs = timestamp / 1000;
-
-    let minutes = Math.floor(secs / 60);
-    secs -= minutes * 60;
-
-    const hours = Math.floor(minutes / 60);
-    minutes -= hours * 60;
-
-    return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${Math.floor(secs).toString().padStart(2, "0")}`;
-}
-
-// --- KEYBOARD SHORTCUTS ---
-
-function handleKeyboardEvents(event: KeyboardEvent) {
-    if (ui.modalIsOpen()) {
-        switch (event.key) {
-            case "Escape":
-                ui.hideModal();
-                break;
-            default:
-                // return early to not call preventDefault()
-                return;
-        }
-        event.preventDefault();
-    } else {
-        if (ui.getActiveVideoId() === null) return;
-
-        switch (event.key) {
-            case " ":
-            case "Enter":
-                // eslint-disable-next-line no-unused-expressions
-                player.paused() ? player.play() : player.pause();
-                break;
-            case "ArrowRight":
-                // eslint-disable-next-line no-unused-expressions
-                event.shiftKey ? player.markers().next() : player.currentTime(player.currentTime()! + 5);
-                break;
-            case "ArrowLeft":
-                // eslint-disable-next-line no-unused-expressions
-                event.shiftKey ? player.markers().prev() : player.currentTime(player.currentTime()! - 5);
-                break;
-            case "ArrowUp":
-                player.volume(player.volume()! + 0.1);
-                break;
-            case "ArrowDown":
-                player.volume(player.volume()! - 0.1);
-                break;
-            case "f":
-            case "F":
-                // this only makes the videojs player fill the whole window
-                // the listener for the 'fullscreenchange' event handles keeping the tauri window fullscreen status in sync
-                // eslint-disable-next-line no-unused-expressions
-                player.isFullscreen() ? player.exitFullscreen() : player.requestFullscreen();
-                break;
-            case "m":
-            case "M":
-                player.muted(!player.muted());
-                break;
-            case "<":
-                if (player.playbackRate()! > 0.25) player.playbackRate(player.playbackRate()! - 0.25);
-                break;
-            case ">":
-                if (player.playbackRate()! < 3) player.playbackRate(player.playbackRate()! + 0.25);
-                break;
-            default:
-                // return early to not call preventDefault()
-                return;
-        }
-        event.preventDefault();
-    }
-}
+void main();

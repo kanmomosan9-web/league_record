@@ -1,0 +1,251 @@
+use std::fs;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+use anyhow::{bail, Context, Result};
+use tauri::path::BaseDirectory;
+use tauri::{AppHandle, Manager};
+
+use crate::app::{action, AppEvent, EventManager};
+use crate::recorder::{Event, GameMetadata, MetadataFile};
+use crate::state::{HighlightOptions, SettingsWrapper};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+const TRACKS_FOLDER: &str = ".tracks";
+const HIGHLIGHTS_FOLDER: &str = "highlights";
+
+static FFMPEG_LOCK: Mutex<()> = Mutex::new(());
+
+fn stem(video: &Path) -> String {
+    video
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+pub fn tracks_dir(video: &Path) -> PathBuf {
+    video.with_file_name(TRACKS_FOLDER).join(stem(video))
+}
+
+pub fn track_file(video: &Path, index: usize) -> PathBuf {
+    tracks_dir(video).join(format!("{index}.m4a"))
+}
+
+pub fn highlight_path(video: &Path) -> PathBuf {
+    video
+        .with_file_name(HIGHLIGHTS_FOLDER)
+        .join(format!("{}.mp4", stem(video)))
+}
+
+pub fn rename_sidecars(video: &Path, new_video: &Path) {
+    let renames = [
+        (tracks_dir(video), tracks_dir(new_video)),
+        (highlight_path(video), highlight_path(new_video)),
+    ];
+    for (from, to) in renames {
+        if from.exists() {
+            if let Err(e) = fs::rename(&from, &to) {
+                log::warn!("failed to rename {}: {e}", from.display());
+            }
+        }
+    }
+}
+
+pub fn delete_sidecars(video: &Path) {
+    let tracks = tracks_dir(video);
+    if tracks.is_dir() {
+        if let Err(e) = fs::remove_dir_all(&tracks) {
+            log::warn!("failed to delete {}: {e}", tracks.display());
+        }
+    }
+    let highlight = highlight_path(video);
+    if highlight.is_file() {
+        if let Err(e) = fs::remove_file(&highlight) {
+            log::warn!("failed to delete {}: {e}", highlight.display());
+        }
+    }
+}
+
+fn ffmpeg(app_handle: &AppHandle) -> Result<Command> {
+    let path = app_handle.path().resolve("ffmpeg.exe", BaseDirectory::Resource)?;
+    if !path.is_file() {
+        bail!("ffmpeg not found at {}", path.display());
+    }
+    let mut command = Command::new(path);
+    command
+        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .args(["-hide_banner", "-loglevel", "error", "-y"]);
+    Ok(command)
+}
+
+fn run(mut command: Command) -> Result<()> {
+    let output = command.output().context("failed to start ffmpeg")?;
+    if !output.status.success() {
+        bail!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(())
+}
+
+pub fn audio_track_names(metadata: &MetadataFile) -> Vec<String> {
+    match metadata {
+        MetadataFile::Metadata(metadata) => metadata.audio_tracks.clone(),
+        MetadataFile::Deferred(deferred) => deferred.audio_tracks.clone(),
+        MetadataFile::NoData(_) => vec![],
+    }
+}
+
+pub fn extract_audio_tracks(app_handle: &AppHandle, video: &Path, count: usize) -> Result<Vec<PathBuf>> {
+    let files: Vec<PathBuf> = (1..=count).map(|index| track_file(video, index)).collect();
+    if files.iter().all(|file| file.is_file()) {
+        return Ok(files);
+    }
+
+    let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if files.iter().all(|file| file.is_file()) {
+        return Ok(files);
+    }
+
+    let dir = tracks_dir(video);
+    fs::create_dir_all(&dir)?;
+    let mut command = ffmpeg(app_handle)?;
+    command.arg("-i").arg(video);
+    for (index, file) in files.iter().enumerate() {
+        command
+            .args(["-map", &format!("0:a:{}", index + 1), "-vn", "-c", "copy"])
+            .arg(file);
+    }
+    if let Err(e) = run(command) {
+        _ = fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    Ok(files)
+}
+
+pub fn highlight_times(metadata: &GameMetadata, options: &HighlightOptions) -> Vec<f64> {
+    let participant = metadata.participant_id;
+    let offset = metadata.ingame_time_rec_start_offset;
+
+    let mut times: Vec<f64> = metadata
+        .events
+        .iter()
+        .filter(|game_event| match &game_event.event {
+            Event::ChampionKill {
+                killer_id,
+                victim_id,
+                assisting_participant_ids,
+                ..
+            } => {
+                (options.kills && *killer_id == participant)
+                    || (options.assists && assisting_participant_ids.contains(&participant))
+                    || (options.deaths && *victim_id == participant)
+            }
+            Event::EliteMonsterKill {
+                killer_id,
+                assisting_participant_ids,
+                ..
+            } => options.objectives && (*killer_id == participant || assisting_participant_ids.contains(&participant)),
+            Event::BuildingKill { .. } => false,
+        })
+        .map(|game_event| game_event.timestamp as f64 / 1000.0 - offset)
+        .chain(metadata.highlights.iter().map(|ms| ms / 1000.0 - offset))
+        .filter(|time| *time >= 0.0)
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times
+}
+
+fn segments(times: &[f64], before: f64, after: f64) -> Vec<(f64, f64)> {
+    let mut segments: Vec<(f64, f64)> = Vec::new();
+    for time in times {
+        let start = (time - before).max(0.0);
+        let end = time + after;
+        match segments.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => segments.push((start, end)),
+        }
+    }
+    segments
+}
+
+pub fn create_highlight(
+    app_handle: &AppHandle,
+    video: &Path,
+    metadata: &GameMetadata,
+    options: &HighlightOptions,
+) -> Result<Option<PathBuf>> {
+    let segments = segments(&highlight_times(metadata, options), options.before_secs, options.after_secs);
+    if segments.is_empty() {
+        return Ok(None);
+    }
+
+    let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let output = highlight_path(video);
+    let parts_dir = video.with_file_name(HIGHLIGHTS_FOLDER).join(format!(".parts_{}", stem(video)));
+    fs::create_dir_all(&parts_dir)?;
+
+    let result = (|| -> Result<()> {
+        let mut list = fs::File::create(parts_dir.join("list.txt"))?;
+        for (index, (start, end)) in segments.iter().enumerate() {
+            let part = parts_dir.join(format!("{index}.mp4"));
+            let mut command = ffmpeg(app_handle)?;
+            command
+                .args(["-ss", &format!("{start:.3}")])
+                .arg("-i")
+                .arg(video)
+                .args(["-t", &format!("{:.3}", end - start)])
+                .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
+                .arg(&part);
+            run(command)?;
+            writeln!(list, "file '{index}.mp4'")?;
+        }
+        drop(list);
+
+        let mut command = ffmpeg(app_handle)?;
+        command
+            .args(["-f", "concat", "-safe", "0", "-i"])
+            .arg(parts_dir.join("list.txt"))
+            .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"])
+            .arg(&output);
+        run(command)
+    })();
+
+    _ = fs::remove_dir_all(&parts_dir);
+    result?;
+    Ok(Some(output))
+}
+
+pub fn after_game(app_handle: &AppHandle, video: &Path) {
+    let Ok(metadata) = action::get_recording_metadata(video, false) else { return };
+
+    let track_count = audio_track_names(&metadata).len();
+    if track_count > 0 {
+        if let Err(e) = extract_audio_tracks(app_handle, video, track_count) {
+            log::error!("failed to extract audio tracks: {e}");
+        }
+    }
+
+    let settings = app_handle.state::<SettingsWrapper>();
+    if let MetadataFile::Metadata(game_metadata) = &metadata {
+        if settings.auto_highlight() {
+            match create_highlight(app_handle, video, game_metadata, &settings.highlight_options()) {
+                Ok(Some(path)) => log::info!("highlight created: {}", path.display()),
+                Ok(None) => log::info!("no highlight events"),
+                Err(e) => log::error!("failed to create highlight: {e}"),
+            }
+        }
+    }
+
+    if let Some(video_id) = video.file_name().map(|name| name.to_string_lossy().into_owned()) {
+        if let Err(e) = app_handle.send_event(AppEvent::MetadataChanged { payload: vec![video_id] }) {
+            log::error!("failed to send event: {e}");
+        }
+    }
+}

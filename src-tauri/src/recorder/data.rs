@@ -43,6 +43,8 @@ pub struct GameMetadata {
     pub queue: Queue,
     pub player: lcu::Player,
     pub champion_name: String,
+    #[serde(default)]
+    pub champion_id: Option<i64>,
     pub stats: lcu::Stats,
     pub participant_id: ParticipantId,
     pub events: Vec<GameEvent>,

@@ -24,14 +24,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-const HOTKEY_ID: i32 = 1;
+const STATUS_HOTKEY_ID: i32 = 1;
+const MARKER_HOTKEY_ID: i32 = 2;
 const TIMER_ID: usize = 1;
 const SHOW_MS: u32 = 3000;
 const WM_REREGISTER: u32 = WM_APP + 1;
 
 static RECORDING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
-static HOTKEY: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+static HOTKEYS: Mutex<[Option<(u32, u32)>; 2]> = Mutex::new([None, None]);
+static MARKER_CALLBACK: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 static THREAD_ID: OnceLock<u32> = OnceLock::new();
+static STARTED: OnceLock<()> = OnceLock::new();
 static VIEW: Mutex<View> = Mutex::new(View { text: Vec::new(), recording: false, scale: 1.0 });
 
 struct View {
@@ -45,18 +48,29 @@ pub fn set_recording(recording: bool) {
 }
 
 pub fn set_hotkey(chord: Option<&str>) {
+    store_hotkey(0, chord);
+}
+
+pub fn set_marker_hotkey(chord: Option<&str>, callback: impl Fn() + Send + 'static) {
+    *MARKER_CALLBACK.lock().unwrap() = Some(Box::new(callback));
+    store_hotkey(1, chord);
+}
+
+fn store_hotkey(slot: usize, chord: Option<&str>) {
     let parsed = chord.and_then(parse_chord);
     if chord.is_some() && parsed.is_none() {
-        log::warn!("invalid status hotkey: {chord:?}");
+        log::warn!("invalid hotkey: {chord:?}");
     }
-    *HOTKEY.lock().unwrap() = parsed;
+    HOTKEYS.lock().unwrap()[slot] = parsed;
 
     match THREAD_ID.get() {
         Some(thread_id) => unsafe {
             _ = PostThreadMessageW(*thread_id, WM_REREGISTER, WPARAM(0), LPARAM(0));
         },
         None => {
-            std::thread::spawn(run);
+            if STARTED.set(()).is_ok() {
+                std::thread::spawn(run);
+            }
         }
     }
 }
@@ -90,12 +104,15 @@ fn virtual_key(name: &str) -> Option<u32> {
     (1..=24).contains(&number).then(|| 0x6F + number)
 }
 
-fn register_current_hotkey() {
-    unsafe {
-        _ = UnregisterHotKey(None, HOTKEY_ID);
-        if let Some((modifiers, key)) = *HOTKEY.lock().unwrap() {
-            if let Err(e) = RegisterHotKey(None, HOTKEY_ID, HOT_KEY_MODIFIERS(modifiers | MOD_NOREPEAT.0), key) {
-                log::error!("failed to register status hotkey: {e}");
+fn register_current_hotkeys() {
+    let hotkeys = *HOTKEYS.lock().unwrap();
+    for (id, hotkey) in [STATUS_HOTKEY_ID, MARKER_HOTKEY_ID].into_iter().zip(hotkeys) {
+        unsafe {
+            _ = UnregisterHotKey(None, id);
+            if let Some((modifiers, key)) = hotkey {
+                if let Err(e) = RegisterHotKey(None, id, HOT_KEY_MODIFIERS(modifiers | MOD_NOREPEAT.0), key) {
+                    log::error!("failed to register hotkey {id}: {e}");
+                }
             }
         }
     }
@@ -134,13 +151,22 @@ fn run() {
         };
         _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 235, LWA_ALPHA);
 
-        register_current_hotkey();
+        register_current_hotkeys();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match msg.message {
-                WM_HOTKEY if msg.wParam.0 as i32 == HOTKEY_ID => show(hwnd),
-                WM_REREGISTER => register_current_hotkey(),
+                WM_HOTKEY if msg.wParam.0 as i32 == STATUS_HOTKEY_ID => show(hwnd, false),
+                WM_HOTKEY if msg.wParam.0 as i32 == MARKER_HOTKEY_ID => {
+                    let recording = RECORDING_SINCE.lock().unwrap().is_some();
+                    if recording {
+                        if let Some(callback) = MARKER_CALLBACK.lock().unwrap().as_ref() {
+                            callback();
+                        }
+                    }
+                    show(hwnd, true);
+                }
+                WM_REREGISTER => register_current_hotkeys(),
                 _ => {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -160,7 +186,7 @@ fn format_elapsed(since: Instant) -> String {
     }
 }
 
-unsafe fn show(hwnd: HWND) {
+unsafe fn show(hwnd: HWND, marked: bool) {
     let foreground = GetForegroundWindow();
     let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -172,6 +198,7 @@ unsafe fn show(hwnd: HWND) {
 
     let recording = *RECORDING_SINCE.lock().unwrap();
     let text = match recording {
+        Some(_) if marked => String::from("印を付けました"),
         Some(since) => format_elapsed(since),
         None => String::from("録画していません"),
     };
@@ -183,7 +210,11 @@ unsafe fn show(hwnd: HWND) {
     }
 
     let px = |v: f32| (v * scale).round() as i32;
-    let (width, height) = (px(if recording.is_some() { 190.0 } else { 230.0 }), px(48.0));
+    let base_width = match recording {
+        Some(_) if !marked => 190.0,
+        _ => 230.0,
+    };
+    let (width, height) = (px(base_width), px(48.0));
     let x = info.rcMonitor.right - width - px(24.0);
     let y = info.rcMonitor.top + px(24.0);
 

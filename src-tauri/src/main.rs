@@ -8,6 +8,7 @@ mod commands;
 mod constants;
 mod filewatcher;
 mod generate_bindings;
+mod postprocess;
 mod recorder;
 mod state;
 mod status_overlay;
@@ -34,7 +35,6 @@ fn main() {
         .manage(WindowState::default())
         .manage(CurrentlyRecording::default())
         .manage(TrayState::default())
-        .manage(windows_key_listener::KeyListener::new())
         .manage(Shutdown::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_marker_flags,
@@ -48,7 +48,14 @@ fn main() {
             commands::get_metadata,
             commands::toggle_favorite,
             commands::confirm_delete,
-            commands::disable_confirm_delete
+            commands::disable_confirm_delete,
+            commands::get_settings,
+            commands::set_settings,
+            commands::get_audio_tracks,
+            commands::get_highlight,
+            commands::create_highlight,
+            commands::show_in_folder,
+            commands::is_recording
         ])
         .setup(|app| app.app_handle().setup().map_err(anyhow::Error::into))
         .build(tauri::generate_context!());
