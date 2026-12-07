@@ -17,9 +17,11 @@ import {
     RESULT_LABELS,
     timeline,
     type TimelineEvent,
+    sizeLabel,
     toggleKind,
     videoName,
 } from "./game";
+import * as modal from "./modal";
 import { clampRange, groupEvents, pickTickStep, ZOOM_SPANS } from "./timeline";
 
 const EVENT_LEAD = 2;
@@ -89,6 +91,7 @@ export class Player {
     private savedClip: string | null = null;
     private exported: string | null = null;
     private popHideTimer = 0;
+    private compressing = false;
 
     constructor(private readonly handlers: PlayerHandlers) {
         const video = this.video;
@@ -145,6 +148,7 @@ export class Player {
         });
         byId("p-delete").addEventListener("click", () => this.recording && this.handlers.remove(this.recording));
         byId("p-rename").addEventListener("click", () => this.recording && this.handlers.rename(this.recording));
+        byId("p-discord").addEventListener("click", () => void this.compressForDiscord());
         byId("p-folder").addEventListener("click", () => {
             if (this.recording) void this.showInFolder(this.recording.videoId);
         });
@@ -479,6 +483,11 @@ export class Player {
               ]
             : [KIND_TITLES[recording.kind], "試合データなし"];
         parts.push(`${dateLabel(recording.recordedAt)} ${clockLabel(recording.recordedAt)}`);
+        if (recording.size > 0) parts.push(sizeLabel(recording.size));
+        const discord = byId<HTMLButtonElement>("p-discord");
+        discord.hidden = recording.kind === "discord";
+        discord.disabled = this.compressing;
+        discord.textContent = this.compressing ? "圧縮中…" : "Discord用に圧縮";
         byId("p-sub").textContent = parts.join(" · ");
         byId("p-fav").textContent = isFavorite(recording.metadata) ? "★ お気に入り" : "☆ お気に入り";
     }
@@ -575,6 +584,15 @@ export class Player {
         byId("hl-section").hidden = !recording || recording.kind === "clip";
         if (!recording) return;
 
+        if (recording.kind === "discord") {
+            folderButton.hidden = true;
+            text.textContent = "20MB以下に圧縮した動画です。フォルダで表示して、このファイルを Discord のメッセージ欄にドラッグすると送れます";
+            action.hidden = false;
+            action.disabled = false;
+            action.textContent = "フォルダで表示";
+            return;
+        }
+
         if (recording.kind === "highlight") {
             folderButton.hidden = true;
             text.textContent = "キルやアシストの場面をつなげたハイライト動画です";
@@ -611,6 +629,10 @@ export class Player {
     private async highlightAction(): Promise<void> {
         const recording = this.recording;
         if (!recording || this.busy) return;
+        if (recording.kind === "discord") {
+            void this.showInFolder(recording.videoId);
+            return;
+        }
         if (recording.kind === "highlight") {
             if (recording.sourceVideoId) this.handlers.open(recording.sourceVideoId);
             return;
@@ -634,6 +656,30 @@ export class Player {
         if (this.recording?.videoId !== recording.videoId) return;
         this.renderHighlightPanel();
         if (message) byId("hl-text").textContent = message;
+    }
+
+    private async compressForDiscord(): Promise<void> {
+        const recording = this.recording;
+        if (!recording || this.compressing) return;
+        this.compressing = true;
+        this.video.pause();
+        this.renderHeader();
+        this.showError(null);
+        const muted = this.mutedNames();
+        const note = byId("p-sub");
+        note.textContent = `20MB以下に圧縮しています…（動画の長さによって数十秒〜数分）${muted.length > 0 ? `　ミュート中の音声（${muted.join("・")}）は入りません` : ""}`;
+        try {
+            const id = await commands.compressForDiscord(recording.videoId, this.mutedTracks());
+            this.compressing = false;
+            await this.handlers.reload();
+            this.handlers.open(id);
+        } catch (error) {
+            this.compressing = false;
+            if (this.recording?.videoId === recording.videoId) {
+                this.renderHeader();
+                modal.message("圧縮できませんでした", String(error));
+            }
+        }
     }
 
     private mutedTracks(): number[] {

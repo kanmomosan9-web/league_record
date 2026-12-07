@@ -19,6 +19,11 @@ const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const TRACKS_FOLDER: &str = ".tracks";
 pub const HIGHLIGHTS_FOLDER: &str = "highlights";
 pub const CLIPS_FOLDER: &str = "clips";
+pub const DISCORD_FOLDER: &str = "discord";
+pub const DISCORD_LIMIT_BYTES: u64 = 20_000_000;
+const DISCORD_TARGET_BYTES: f64 = 18_500_000.0;
+const DISCORD_AUDIO_KBPS: f64 = 96.0;
+const DISCORD_ENCODERS: [&str; 4] = ["h264_nvenc", "h264_amf", "h264_qsv", "libopenh264"];
 const THUMBS_FOLDER: &str = ".thumbs";
 const KEYFRAME_INTERVAL_SECS: f64 = 2.0;
 
@@ -408,14 +413,146 @@ pub fn ensure_highlight_metadata(highlight: &Path, recordings: &Path) {
     }
 }
 
-fn clips_folder(video: &Path) -> PathBuf {
+fn derived_folder(video: &Path, folder: &str) -> PathBuf {
+    let is_derived = |name: &std::ffi::OsStr| name == HIGHLIGHTS_FOLDER || name == CLIPS_FOLDER || name == DISCORD_FOLDER;
     match video.parent() {
-        Some(parent) if parent.file_name().is_some_and(|name| name == HIGHLIGHTS_FOLDER || name == CLIPS_FOLDER) => {
-            parent.with_file_name(CLIPS_FOLDER)
-        }
-        Some(parent) => parent.join(CLIPS_FOLDER),
-        None => PathBuf::from(CLIPS_FOLDER),
+        Some(parent) if parent.file_name().is_some_and(is_derived) => parent.with_file_name(folder),
+        Some(parent) => parent.join(folder),
+        None => PathBuf::from(folder),
     }
+}
+
+fn clips_folder(video: &Path) -> PathBuf {
+    derived_folder(video, CLIPS_FOLDER)
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DiscordPlan {
+    pub video_kbps: u32,
+    pub max_height: u32,
+}
+
+pub fn discord_plan(duration: f64, target_bytes: f64) -> Option<DiscordPlan> {
+    if duration <= 0.0 {
+        return None;
+    }
+    let total_kbps = target_bytes * 8.0 / duration / 1000.0;
+    let video_kbps = (total_kbps * 0.97 - DISCORD_AUDIO_KBPS).floor();
+    if video_kbps < 150.0 {
+        return None;
+    }
+    let max_height = match video_kbps {
+        v if v >= 3000.0 => 1080,
+        v if v >= 1500.0 => 720,
+        v if v >= 700.0 => 540,
+        v if v >= 350.0 => 480,
+        _ => 360,
+    };
+    Some(DiscordPlan {
+        video_kbps: video_kbps as u32,
+        max_height,
+    })
+}
+
+fn discord_audio_args(track_count: usize, muted: &[usize]) -> Vec<String> {
+    let encode = ["-c:a", "aac", "-b:a", "96k", "-ac", "2"].map(String::from);
+    if track_count == 0 || muted.is_empty() {
+        let mut args = vec![String::from("-map"), String::from("0:a:0?")];
+        args.extend(encode);
+        return args;
+    }
+    let (mut args, _) = audio_args(track_count, muted);
+    if let Some(position) = args.iter().position(|arg| arg == "-c:a") {
+        args.truncate(position);
+        if !args.iter().any(|arg| arg == "-an") {
+            args.extend(encode);
+        }
+    }
+    args
+}
+
+#[derive(Debug)]
+pub enum DiscordError {
+    TooLong,
+    Failed(anyhow::Error),
+}
+
+impl From<anyhow::Error> for DiscordError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<std::io::Error> for DiscordError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Failed(e.into())
+    }
+}
+
+pub fn compress_for_discord(app_handle: &AppHandle, video: &Path, muted: &[usize]) -> Result<PathBuf, DiscordError> {
+    let duration = thumbnail(app_handle, video)?.duration;
+    let metadata = action::get_recording_metadata(video, false).ok();
+    let track_count = metadata.as_ref().map_or(0, |metadata| audio_track_names(metadata).len());
+    let audio = discord_audio_args(track_count, muted);
+
+    let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let folder = derived_folder(video, DISCORD_FOLDER);
+    fs::create_dir_all(&folder)?;
+    let output = unique_video_path(
+        &folder,
+        &sanitize_file_name(&format!("Discord - {}", ascii_or(&stem(video), "Video"))),
+    );
+
+    let mut target = DISCORD_TARGET_BYTES;
+    let mut encoders: Vec<&str> = DISCORD_ENCODERS.to_vec();
+    for _ in 0..4 {
+        let plan = discord_plan(duration, target).ok_or(DiscordError::TooLong)?;
+        let mut last_error = None;
+        let mut encoded = false;
+        while let Some(&encoder) = encoders.first() {
+            let kbps = plan.video_kbps;
+            let mut command = ffmpeg(app_handle)?;
+            command
+                .arg("-i")
+                .arg(video)
+                .args(["-map", "0:v:0", "-c:v", encoder])
+                .args(["-b:v", &format!("{kbps}k"), "-maxrate", &format!("{kbps}k")])
+                .args(["-bufsize", &format!("{}k", kbps * 2)])
+                .args(["-vf", &format!("scale=-2:'min(ih,{})'", plan.max_height)])
+                .args(["-fpsmax", "30", "-pix_fmt", "yuv420p"]);
+            if encoder == "h264_nvenc" {
+                command.args(["-rc", "cbr", "-preset", "p5"]);
+            }
+            command.args(&audio).args(["-movflags", "+faststart"]).arg(&output);
+            match run(command) {
+                Ok(()) => {
+                    encoded = true;
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("{encoder} failed: {e}");
+                    last_error = Some(e);
+                    encoders.remove(0);
+                }
+            }
+        }
+        if !encoded {
+            _ = fs::remove_file(&output);
+            return Err(DiscordError::Failed(
+                last_error.unwrap_or_else(|| anyhow::anyhow!("no encoder available")),
+            ));
+        }
+
+        let size = fs::metadata(&output)?.len();
+        if size <= DISCORD_LIMIT_BYTES {
+            save_derived_metadata(video, &output, &[(0.0, f64::MAX)], false);
+            return Ok(output);
+        }
+        target *= DISCORD_LIMIT_BYTES as f64 * 0.92 / size as f64;
+    }
+    _ = fs::remove_file(&output);
+    Err(DiscordError::Failed(anyhow::anyhow!("could not fit into the size limit")))
 }
 
 fn audio_args(track_count: usize, muted: &[usize]) -> (Vec<String>, bool) {
@@ -609,7 +746,29 @@ pub fn after_game(app_handle: &AppHandle, video: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_args, parse_duration, remap, sanitize_file_name, segments};
+    use super::{audio_args, discord_audio_args, discord_plan, parse_duration, remap, sanitize_file_name, segments, DiscordPlan};
+
+    #[test]
+    fn plans_bitrate_and_resolution_for_the_discord_limit() {
+        assert_eq!(
+            discord_plan(30.0, 18_500_000.0),
+            Some(DiscordPlan { video_kbps: 4689, max_height: 1080 })
+        );
+        assert_eq!(discord_plan(60.0, 18_500_000.0).map(|plan| plan.max_height), Some(720));
+        assert_eq!(discord_plan(120.0, 18_500_000.0).map(|plan| plan.max_height), Some(540));
+        assert_eq!(discord_plan(300.0, 18_500_000.0).map(|plan| plan.max_height), Some(480));
+        assert_eq!(discord_plan(1800.0, 18_500_000.0), None);
+        assert_eq!(discord_plan(0.0, 18_500_000.0), None);
+    }
+
+    #[test]
+    fn discord_audio_is_one_mixed_track() {
+        assert_eq!(discord_audio_args(4, &[])[..2], ["-map", "0:a:0?"]);
+        let mixed = discord_audio_args(4, &[2]);
+        assert!(mixed.contains(&String::from("[0:a:1][0:a:3][0:a:4]amix=inputs=3:normalize=0[mix]")));
+        assert!(mixed.contains(&String::from("aac")));
+        assert_eq!(discord_audio_args(2, &[1, 2]), vec!["-an"]);
+    }
 
     #[test]
     fn keeps_every_track_when_nothing_is_muted() {

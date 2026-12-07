@@ -160,7 +160,13 @@ export const KIND_TITLES: Record<VideoKind, string> = {
     game: "フル録画",
     highlight: "ハイライト",
     clip: "クリップ",
+    discord: "Discord用",
 };
+
+export function sizeLabel(bytes: number): string {
+    if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+    return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
 
 export function displayTitle(recording: Recording): string {
     return gameMetadata(recording.metadata)?.championName ?? videoName(recording.videoId);

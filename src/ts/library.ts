@@ -23,6 +23,7 @@ const SHELVES: [Shelf, string][] = [
     ["game", "フル録画"],
     ["highlight", "ハイライト"],
     ["clip", "クリップ"],
+    ["discord", "Discord用"],
 ];
 
 const SHELF_TITLES: Record<Shelf, string> = {
@@ -30,6 +31,7 @@ const SHELF_TITLES: Record<Shelf, string> = {
     game: "フル録画",
     highlight: "ハイライト",
     clip: "クリップ",
+    discord: "Discord用（20MB以下）",
 };
 
 const FILTERS: [Filter, string][] = [
@@ -155,7 +157,7 @@ export class Library {
     private matches(recording: Recording): boolean {
         const metadata = gameMetadata(recording.metadata);
         const outcome = result(metadata);
-        if (this.shelf !== "all" && recording.kind !== this.shelf) return false;
+        if (this.shelf === "all" ? recording.kind === "discord" : recording.kind !== this.shelf) return false;
         switch (this.filter) {
             case "win":
                 if (outcome !== "win") return false;
@@ -218,7 +220,9 @@ export class Library {
         });
         if (sections.length === 0 && this.recordings.length > 0) {
             const empty =
-                this.shelf === "clip"
+                this.shelf === "discord"
+                    ? "Discord用の動画はまだありません。動画を開いて右上の「Discord用に圧縮」を押すと作れます。"
+                    : this.shelf === "clip"
                     ? "クリップはまだありません。動画を開いて、切り抜きたい場面の開始と終了を決めると作れます。"
                     : this.shelf === "highlight"
                       ? "ハイライトはまだありません。試合を開いて「ハイライトを作成」を押すと作れます。"

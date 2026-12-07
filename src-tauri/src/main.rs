@@ -80,7 +80,8 @@ fn main() {
             commands::get_trash,
             commands::restore_from_trash,
             commands::delete_from_trash,
-            commands::empty_trash
+            commands::empty_trash,
+            commands::compress_for_discord
         ])
         .setup(|app| app.app_handle().setup().map_err(anyhow::Error::into))
         .build(tauri::generate_context!());

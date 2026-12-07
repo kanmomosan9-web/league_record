@@ -39,7 +39,9 @@ fn video_path(root: &Path, video_id: &str) -> Option<PathBuf> {
     let valid = match parts.as_slice() {
         [Component::Normal(_)] => true,
         [Component::Normal(folder), Component::Normal(_)] => {
-            *folder == postprocess::HIGHLIGHTS_FOLDER || *folder == postprocess::CLIPS_FOLDER
+            *folder == postprocess::HIGHLIGHTS_FOLDER
+                || *folder == postprocess::CLIPS_FOLDER
+                || *folder == postprocess::DISCORD_FOLDER
         }
         _ => false,
     };
@@ -74,7 +76,8 @@ pub fn get_recordings_size(app_handle: AppHandle) -> f32 {
         .get_recordings()
         .into_iter()
         .chain(derived_videos(&root, postprocess::HIGHLIGHTS_FOLDER))
-        .chain(derived_videos(&root, postprocess::CLIPS_FOLDER));
+        .chain(derived_videos(&root, postprocess::CLIPS_FOLDER))
+        .chain(derived_videos(&root, postprocess::DISCORD_FOLDER));
     for file in files {
         if let Ok(metadata) = metadata(file) {
             size += metadata.len();
@@ -94,6 +97,7 @@ pub struct Recording {
     kind: String,
     source_video_id: Option<String>,
     highlight_video_id: Option<String>,
+    size: u64,
 }
 
 fn match_key(metadata: &Option<MetadataFile>) -> Option<String> {
@@ -130,12 +134,17 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
                 kind: String::from("game"),
                 source_video_id: None,
                 highlight_video_id: None,
+                size: std::fs::metadata(&path).map_or(0, |m| m.len()),
             });
         }
     }
 
     let root = app_handle.state::<SettingsWrapper>().get_recordings_path().to_path_buf();
-    for (folder, kind) in [(postprocess::HIGHLIGHTS_FOLDER, "highlight"), (postprocess::CLIPS_FOLDER, "clip")] {
+    for (folder, kind) in [
+        (postprocess::HIGHLIGHTS_FOLDER, "highlight"),
+        (postprocess::CLIPS_FOLDER, "clip"),
+        (postprocess::DISCORD_FOLDER, "discord"),
+    ] {
         for path in derived_videos(&root, folder) {
             let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
                 continue;
@@ -151,6 +160,7 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
                 kind: String::from(kind),
                 source_video_id: None,
                 highlight_video_id: None,
+                size: std::fs::metadata(&path).map_or(0, |m| m.len()),
             });
         }
     }
@@ -579,4 +589,28 @@ pub fn empty_trash(settings: State<SettingsWrapper>) -> bool {
     crate::trash::empty(&settings.get_recordings_path())
         .map_err(|e| log::error!("failed to empty trash: {e}"))
         .is_ok()
+}
+
+#[tauri::command]
+pub async fn compress_for_discord(video_id: String, muted: Vec<usize>, app_handle: AppHandle) -> Result<String, String> {
+    let Some(video) = resolve(&app_handle, &video_id) else {
+        return Err(String::from("この動画は圧縮できません"));
+    };
+    let output = async_runtime::spawn_blocking(move || postprocess::compress_for_discord(&app_handle, &video, &muted))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| match e {
+            postprocess::DiscordError::TooLong => String::from(
+                "動画が長すぎて、見られる画質のまま20MBに収められません。必要な場面をクリップにしてから圧縮してください",
+            ),
+            postprocess::DiscordError::Failed(e) => {
+                log::error!("failed to compress for discord: {e}");
+                String::from("圧縮できませんでした")
+            }
+        })?;
+    let name = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| String::from("圧縮できませんでした"))?;
+    Ok(format!("{}/{name}", postprocess::DISCORD_FOLDER))
 }

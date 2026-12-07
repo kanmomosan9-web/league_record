@@ -11,9 +11,9 @@ import { Player } from "./player";
 import { SettingsView } from "./settings";
 import { TrashView } from "./trash";
 
-type View = "library" | "highlights" | "clips" | "player" | "trash" | "settings";
+type View = "library" | "highlights" | "clips" | "discord" | "player" | "trash" | "settings";
 
-const SHELF_OF: Partial<Record<View, Shelf>> = { library: "all", highlights: "highlight", clips: "clip" };
+const SHELF_OF: Partial<Record<View, Shelf>> = { library: "all", highlights: "highlight", clips: "clip", discord: "discord" };
 
 let returnView: View = "library";
 

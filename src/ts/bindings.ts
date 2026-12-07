@@ -115,6 +115,7 @@ export type Recording = {
     kind: VideoKind;
     sourceVideoId: string | null;
     highlightVideoId: string | null;
+    size: number;
 };
 
 export type Thumbnail = { path: string; duration: number };
@@ -136,7 +137,7 @@ export type TrashItem = {
     metadata: MetadataFile | null;
 };
 
-export type VideoKind = "game" | "highlight" | "clip";
+export type VideoKind = "game" | "highlight" | "clip" | "discord";
 
 export type StdResolution =
     | "1024x768p"
@@ -229,4 +230,5 @@ export const commands = {
     restoreFromTrash: (id: string) => invoke<string>("restore_from_trash", { id }),
     deleteFromTrash: (id: string) => invoke<boolean>("delete_from_trash", { id }),
     emptyTrash: () => invoke<boolean>("empty_trash"),
+    compressForDiscord: (videoId: string, muted: number[]) => invoke<string>("compress_for_discord", { videoId, muted }),
 };

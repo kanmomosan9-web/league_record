@@ -7,8 +7,9 @@ import * as modal from "./modal";
 
 const DAY = 86_400_000;
 
-function kindOf(videoId: string): "game" | "highlight" | "clip" {
+function kindOf(videoId: string): "game" | "highlight" | "clip" | "discord" {
     if (videoId.startsWith("highlights/")) return "highlight";
+    if (videoId.startsWith("discord/")) return "discord";
     if (videoId.startsWith("clips/")) return "clip";
     return "game";
 }

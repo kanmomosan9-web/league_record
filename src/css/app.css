@@ -1470,3 +1470,18 @@ select {
     font-weight: 600;
     margin-right: 6px;
 }
+
+.btn.discord {
+    background: #5865f2;
+    border-color: #5865f2;
+    color: #ffffff;
+}
+
+.btn.discord:disabled {
+    opacity: 0.7;
+}
+
+.kind-badge.discord {
+    background: #262b5e;
+    color: #c9ceff;
+}
