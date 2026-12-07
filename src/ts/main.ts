@@ -3,7 +3,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 import { commands, type Recording } from "./bindings";
 import { byId, formatTime } from "./dom";
-import { displayTitle, KIND_TITLES, videoFolder, videoName } from "./game";
+import { displayTitle, isFavorite, KIND_TITLES, videoFolder, videoName } from "./game";
 import { Library, type Shelf } from "./library";
 import ListenerManager from "./listeners";
 import * as modal from "./modal";
@@ -23,7 +23,34 @@ const library = new Library({
     open: (videoId) => void openPlayer(videoId),
     remove: (recording) => void removeRecording(recording),
     favorite: toggleFavorite,
+    removeMany: (recordings) => removeRecordings(recordings),
+    favoriteMany: async (recordings, favorite) => {
+        for (const recording of recordings) {
+            if (isFavorite(recording.metadata) !== favorite) await commands.toggleFavorite(recording.videoId);
+        }
+        await library.reload();
+    },
 });
+
+function removeRecordings(recordings: Recording[]): void {
+    modal.confirm(
+        `${recordings.length}本の動画をゴミ箱に移動しますか？`,
+        "ゴミ箱から元に戻せます。ハイライトやクリップは別の動画なので、選んでいないものは残ります。",
+        "ゴミ箱に移動",
+        async () => {
+            const ids = new Set(recordings.map((recording) => recording.videoId));
+            const current = player.current();
+            if (current && ids.has(current)) player.release();
+            let failed = 0;
+            for (const recording of recordings) {
+                if (!(await commands.deleteVideo(recording.videoId))) failed += 1;
+            }
+            library.clearSelection();
+            await library.reload();
+            if (failed > 0) modal.message("一部を削除できませんでした", `${failed}本は使用中のため移動できませんでした。少し待ってからもう一度試してください。`);
+        },
+    );
+}
 
 const player = new Player({
     back: () => showView(returnView),

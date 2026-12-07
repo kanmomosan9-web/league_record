@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 
 import { commands, type Recording, type Thumbnail, type VideoKind } from "./bindings";
+import { type CheckState, checkState, keepOnly, toggleAll } from "./selection";
 import { byId, clockLabel, dateLabel, el, formatTime, icon, ICONS } from "./dom";
 import {
     championIcon,
@@ -43,7 +44,14 @@ export type LibraryHandlers = {
     open: (videoId: string) => void;
     remove: (recording: Recording) => void;
     favorite: (videoId: string) => Promise<void>;
+    removeMany: (recordings: Recording[]) => void;
+    favoriteMany: (recordings: Recording[], favorite: boolean) => Promise<void>;
 };
+
+function setCheck(input: HTMLInputElement, state: CheckState): void {
+    input.checked = state === "all";
+    input.indeterminate = state === "some";
+}
 
 export class Library {
     private recordings: Recording[] = [];
@@ -51,6 +59,8 @@ export class Library {
     private shelf: Shelf = "all";
     private champion: string | null = null;
     private search = "";
+    private readonly selected = new Set<string>();
+    private visible: Recording[] = [];
     private readonly thumbnails = new Map<string, Thumbnail | null>();
     private readonly pending = new Map<string, HTMLElement[]>();
     private readonly observer = new IntersectionObserver(
@@ -67,6 +77,24 @@ export class Library {
     );
 
     constructor(private readonly handlers: LibraryHandlers) {
+        byId<HTMLInputElement>("select-all").addEventListener("change", () => {
+            toggleAll(
+                this.visible.map((recording) => recording.videoId),
+                this.selected,
+            );
+            this.render();
+        });
+        byId("bulk-clear").addEventListener("click", () => this.clearSelection());
+        byId("bulk-delete").addEventListener("click", () => {
+            const chosen = this.selectedRecordings();
+            if (chosen.length > 0) this.handlers.removeMany(chosen);
+        });
+        byId("bulk-favorite").addEventListener("click", async () => {
+            const chosen = this.selectedRecordings();
+            if (chosen.length === 0) return;
+            const allFavorite = chosen.every((recording) => isFavorite(recording.metadata));
+            await this.handlers.favoriteMany(chosen, !allFavorite);
+        });
         byId<HTMLInputElement>("search").addEventListener("input", (event) => {
             this.search = (event.target as HTMLInputElement).value.trim();
             this.render();
@@ -75,6 +103,26 @@ export class Library {
 
     public all(): Recording[] {
         return this.recordings;
+    }
+
+    public clearSelection(): void {
+        this.selected.clear();
+        this.render();
+    }
+
+    private selectedRecordings(): Recording[] {
+        return this.visible.filter((recording) => this.selected.has(recording.videoId));
+    }
+
+    private renderSelection(): void {
+        const ids = this.visible.map((recording) => recording.videoId);
+        setCheck(byId<HTMLInputElement>("select-all"), checkState(ids, this.selected));
+        const chosen = this.selectedRecordings();
+        const bar = byId("bulk-bar");
+        bar.hidden = chosen.length === 0;
+        byId("bulk-count").textContent = `${chosen.length}本を選択中`;
+        const allFavorite = chosen.length > 0 && chosen.every((recording) => isFavorite(recording.metadata));
+        byId("bulk-favorite").textContent = allFavorite ? "☆ お気に入りから外す" : "★ お気に入りに入れる";
     }
 
     public find(videoId: string): Recording | undefined {
@@ -135,6 +183,11 @@ export class Library {
         this.renderChampions();
 
         const visible = this.recordings.filter((recording) => this.matches(recording));
+        this.visible = visible;
+        keepOnly(
+            visible.map((recording) => recording.videoId),
+            this.selected,
+        );
         byId("library-count").textContent = `${visible.length}本`;
         byId("library-empty").hidden = this.recordings.length > 0;
 
@@ -146,16 +199,23 @@ export class Library {
             groups.set(label, list);
         }
 
-        const sections = [...groups].map(([label, items]) =>
-            el("section", { class: "group" }, [
-                el("h2", { text: label }),
+        const sections = [...groups].map(([label, items]) => {
+            const ids = items.map((recording) => recording.videoId);
+            const check = el("input", { type: "checkbox", "aria-label": `${label}の動画をすべて選択` });
+            setCheck(check, checkState(ids, this.selected));
+            check.addEventListener("change", () => {
+                toggleAll(ids, this.selected);
+                this.render();
+            });
+            return el("section", { class: "group" }, [
+                el("h2", {}, [el("label", { class: "group-check" }, [check, label])]),
                 el(
                     "div",
                     { class: "grid" },
                     items.map((recording) => this.card(recording)),
                 ),
-            ]),
-        );
+            ]);
+        });
         if (sections.length === 0 && this.recordings.length > 0) {
             const empty =
                 this.shelf === "clip"
@@ -166,6 +226,7 @@ export class Library {
             sections.push(el("section", { class: "group" }, [el("p", { class: "muted", text: empty })]));
         }
         byId("groups").replaceChildren(...sections);
+        this.renderSelection();
     }
 
     private renderFilters(): void {
@@ -307,7 +368,15 @@ export class Library {
             }),
         ]);
 
-        const card = el("div", { class: "card-wrap" });
+        const selected = this.selected.has(recording.videoId);
+        const card = el("div", { class: `card-wrap${selected ? " selected" : ""}` });
+        const check = el("input", { type: "checkbox", "aria-label": `${videoName(recording.videoId)}を選択` });
+        check.checked = selected;
+        check.addEventListener("change", () => {
+            if (check.checked) this.selected.add(recording.videoId);
+            else this.selected.delete(recording.videoId);
+            this.render();
+        });
         const open = el("button", { type: "button", class: "card", "aria-label": `${displayTitle(recording)}を再生` }, [
             thumb,
             body,
@@ -327,7 +396,7 @@ export class Library {
         deleteButton.append(icon(ICONS.trash));
         deleteButton.addEventListener("click", () => this.handlers.remove(recording));
 
-        card.append(open, el("div", { class: "card-actions" }, [favButton, deleteButton]));
+        card.append(open, el("label", { class: "card-check" }, [check]), el("div", { class: "card-actions" }, [favButton, deleteButton]));
         return card;
     }
 }

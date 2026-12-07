@@ -1400,3 +1400,73 @@ select {
     gap: 8px;
     margin-top: 4px;
 }
+
+.select-all,
+.group-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.select-all {
+    font-size: 14px;
+    color: var(--text-2);
+}
+
+.select-all input,
+.group-check input,
+.card-check input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+.card-check {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    z-index: 2;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: rgba(15, 17, 21, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.card-wrap .thumb-tags {
+    left: 46px;
+}
+
+.card-wrap.selected .card {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+}
+
+.bulk-bar {
+    position: sticky;
+    bottom: 16px;
+    z-index: 5;
+    margin-top: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    width: fit-content;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: #1d2129;
+    border: 1px solid var(--accent);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.bulk-count {
+    font-weight: 600;
+    margin-right: 6px;
+}

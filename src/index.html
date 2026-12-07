@@ -78,6 +78,7 @@
                 <div class="view-header">
                     <h1 id="library-title">ライブラリ</h1>
                     <span id="library-count" class="muted"></span>
+                    <label class="select-all"><input id="select-all" type="checkbox" />すべて選択</label>
                     <label class="search">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9aa3b2" stroke-width="2" aria-hidden="true">
                             <circle cx="11" cy="11" r="7"></circle>
@@ -92,6 +93,12 @@
                 <div id="library-empty" class="empty" hidden>
                     <p>まだ録画がありません。</p>
                     <p class="muted">LoLの試合が始まると自動で録画され、ここに並びます。</p>
+                </div>
+                <div id="bulk-bar" class="bulk-bar" hidden>
+                    <span id="bulk-count" class="bulk-count"></span>
+                    <button type="button" id="bulk-favorite" class="btn"></button>
+                    <button type="button" id="bulk-delete" class="btn danger">ゴミ箱に移動</button>
+                    <button type="button" id="bulk-clear" class="btn">選択を解除</button>
                 </div>
             </main>
 
