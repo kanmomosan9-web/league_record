@@ -27,6 +27,7 @@ jobs:
           if ($license) { Copy-Item $license.FullName licenses/ffmpeg_LICENSE.txt }
 
       - run: bun install --linker=isolated
+      - run: bun test
       - run: bun run --bun tauri build
 
       - uses: actions/upload-artifact@v4

@@ -265,3 +265,28 @@ pub fn after_game(app_handle: &AppHandle, video: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::segments;
+
+    #[test]
+    fn merges_overlapping_and_keeps_separate() {
+        assert_eq!(segments(&[10.0, 14.0, 40.0], 5.0, 3.0), vec![(5.0, 17.0), (35.0, 43.0)]);
+    }
+
+    #[test]
+    fn clamps_to_start_of_video() {
+        assert_eq!(segments(&[2.0], 5.0, 3.0), vec![(0.0, 5.0)]);
+    }
+
+    #[test]
+    fn touching_segments_merge() {
+        assert_eq!(segments(&[10.0, 18.0], 5.0, 3.0), vec![(5.0, 21.0)]);
+    }
+
+    #[test]
+    fn empty_input() {
+        assert!(segments(&[], 5.0, 3.0).is_empty());
+    }
+}
