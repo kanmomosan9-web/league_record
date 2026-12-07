@@ -80,7 +80,7 @@ pub fn default_target() -> Target {
 }
 
 fn escape_window_part(part: &str) -> String {
-    part.replace('#', "#23").replace(':', "#3A")
+    part.replace('#', "#22").replace(':', "#3A")
 }
 
 fn file_label(target: &Target) -> String {
