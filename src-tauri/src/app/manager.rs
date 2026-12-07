@@ -6,9 +6,8 @@ use anyhow::{Context, Result};
 use log::LevelFilter;
 use semver::Version;
 use tauri::{async_runtime, AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{Target, TargetKind};
-use tauri_plugin_updater::UpdaterExt;
 
 use super::{RecordingManager, SystemTrayManager};
 use crate::constants::{APP_NAME, CURRENT_VERSION};
@@ -21,9 +20,6 @@ pub trait AppManager {
     fn setup(&self) -> Result<()>;
 
     fn initialize_settings(&self, config_folder: &Path) -> Result<tauri::State<'_, SettingsWrapper>>;
-
-    fn check_for_update(&self, callback: impl FnOnce(AppHandle) + Send + 'static);
-    fn update(&self);
 
     fn add_log_plugin(&self) -> Result<()>;
     fn remove_log_plugin(&self);
@@ -53,9 +49,6 @@ impl AppManager for AppHandle {
 
         // create system tray-icon
         self.init_tray_menu();
-        if settings.check_for_updates_enabled() {
-            self.check_for_update(|app_handle| app_handle.set_tray_menu_update_available(true));
-        }
 
         // check if app was updated
         let version_file = config_folder.join(".version");
@@ -116,74 +109,6 @@ impl AppManager for AppHandle {
         self.manage::<SettingsFile>(SettingsFile::new(settings_file));
 
         Ok(self.state::<SettingsWrapper>())
-    }
-
-    fn check_for_update(&self, callback: impl FnOnce(AppHandle) + Send + 'static) {
-        let app_handle = self.clone();
-        async_runtime::spawn(async move {
-            let update_available = match app_handle.updater().unwrap().check().await {
-                Ok(Some(_)) => true,
-                Ok(None) => false,
-                Err(e) => {
-                    log::error!("update check failed: {e}");
-                    false
-                }
-            };
-
-            if update_available {
-                callback(app_handle);
-            }
-        });
-    }
-
-    fn update(&self) {
-        let update_check = match async_runtime::block_on(self.updater().unwrap().check()) {
-            Ok(Some(update_check)) => update_check,
-            Ok(None) => {
-                log::warn!("no update available");
-                return;
-            }
-            Err(e) => {
-                log::error!("update check failed: {e}");
-                return;
-            }
-        };
-
-        if !self
-            .dialog()
-            .message(format!(
-                "Version {} available!{}Do you want to update now?",
-                &update_check.version,
-                update_check
-                    .body
-                    .as_deref()
-                    .map(|body| format!("\n\n{body}\n\n"))
-                    .unwrap_or("\n".to_string())
-            ))
-            .kind(MessageDialogKind::Info)
-            .title(format!("{APP_NAME} update available!"))
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show()
-        {
-            return;
-        }
-
-        self.dialog()
-            .message("LeagueRecord is updating in the background and will restart automatically\nYou will get a message when the update has completed")
-            .title("Update in progress")
-            .show(|_| {});
-
-        if let Err(e) = async_runtime::block_on(update_check.download_and_install(|_, _| {}, || {})) {
-            self.dialog()
-                .message("Failed to download and install update, please try again later!")
-                .title("Update failed!")
-                .blocking_show();
-            log::error!("failed to download and install the update: {e}");
-        } else {
-            // "On macOS and Linux you will need to restart the app manually"
-            // https://tauri.app/v1/guides/distribution/updater/
-            self.restart();
-        }
     }
 
     fn add_log_plugin(&self) -> Result<()> {

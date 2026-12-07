@@ -1,4 +1,4 @@
-pub const APP_NAME: &str = "LeagueRecord";
+pub const APP_NAME: &str = "LoL Recorder";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // see tauri.conf.json for tray_id
@@ -11,5 +11,4 @@ pub mod menu_item {
     pub const SETTINGS: &str = "settings";
     pub const OPEN: &str = "open";
     pub const QUIT: &str = "quit";
-    pub const UPDATE: &str = "update";
 }

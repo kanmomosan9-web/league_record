@@ -2,15 +2,13 @@ use tauri::menu::{Menu, MenuBuilder, MenuEvent, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{async_runtime, AppHandle, Manager, Wry};
 
-use super::{AppManager, AppWindow, WindowManager};
+use super::{AppWindow, WindowManager};
 use crate::constants::{self, menu_item, EXIT_SUCCESS};
 use crate::recorder::LeagueRecorder;
 use crate::state::{SettingsWrapper, Shutdown, TrayState};
 
 pub trait SystemTrayManager {
     fn init_tray_menu(&self);
-
-    fn set_tray_menu_update_available(&self, update_button: bool);
 
     fn set_tray_menu_recording(&self, recording: bool);
 }
@@ -43,7 +41,6 @@ fn handle_system_tray_menu_event(app_handle: &AppHandle, event: MenuEvent) {
                 }
             });
         }
-        menu_item::UPDATE => app_handle.update(),
         _ => {}
     }
 }
@@ -62,16 +59,6 @@ impl SystemTrayManager for AppHandle {
             .unwrap();
     }
 
-    fn set_tray_menu_update_available(&self, update_available: bool) {
-        self.state::<TrayState>().set_update_available(update_available);
-
-        // .unwrap on everything because creating the tray-icon is always the same and should never fail
-        self.tray_by_id(constants::TRAY_ID)
-            .unwrap()
-            .set_menu(Some(create_tray_menu(self)))
-            .unwrap();
-    }
-
     fn set_tray_menu_recording(&self, recording: bool) {
         self.state::<TrayState>().set_recording(recording);
 
@@ -85,7 +72,6 @@ impl SystemTrayManager for AppHandle {
 fn create_tray_menu(app_handle: &AppHandle) -> Menu<Wry> {
     let tray_state = app_handle.state::<TrayState>();
     let recording = tray_state.recording();
-    let update_available = tray_state.update_available();
 
     let settings = MenuItemBuilder::new("Settings")
         .id(menu_item::SETTINGS)
@@ -99,30 +85,14 @@ fn create_tray_menu(app_handle: &AppHandle) -> Menu<Wry> {
         .id(menu_item::QUIT)
         .build(app_handle)
         .unwrap();
-    let update = MenuItemBuilder::new("Update")
-        .id(menu_item::UPDATE)
-        .build(app_handle)
+    let tray_menu = MenuBuilder::new(app_handle)
+        .check(menu_item::RECORDING, "Recording")
+        .separator()
+        .item(&settings)
+        .item(&open)
+        .item(&quit)
+        .build()
         .unwrap();
-
-    let tray_menu = if update_available {
-        MenuBuilder::new(app_handle)
-            .check(menu_item::RECORDING, "Recording")
-            .separator()
-            .item(&settings)
-            .item(&open)
-            .item(&quit)
-            .separator()
-            .item(&update)
-    } else {
-        MenuBuilder::new(app_handle)
-            .check(menu_item::RECORDING, "Recording")
-            .separator()
-            .item(&settings)
-            .item(&open)
-            .item(&quit)
-    }
-    .build()
-    .unwrap();
 
     let recording_item = tray_menu.get(menu_item::RECORDING).unwrap();
     recording_item

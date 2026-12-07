@@ -22,7 +22,6 @@ fn main() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::default().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -56,8 +55,8 @@ fn main() {
     match app {
         Ok(app) => app.run(app::process_app_event),
         Err(e) => {
-            println!("error starting LeagueRecord: {e:?}");
-            log::error!("error starting LeagueRecord: {e:?}");
+            println!("error starting LoL Recorder: {e:?}");
+            log::error!("error starting LoL Recorder: {e:?}");
         }
     }
 }
