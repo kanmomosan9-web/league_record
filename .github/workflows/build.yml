@@ -47,6 +47,6 @@ jobs:
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
           Copy-Item $setup.FullName LoLRecorder-setup.exe
           $tag = "build-${{ github.run_number }}"
-          $date = Get-Date -Format "yyyy/MM/dd"
+          $date = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date), "Tokyo Standard Time").ToString("yyyy/MM/dd")
           $notes = "$date の最新版です。下の Assets にある LoLRecorder-setup.exe をダウンロードして実行してください。すでに入っている場合は上書きでインストールされ、録画と設定はそのまま残ります。"
           gh release create $tag LoLRecorder-setup.exe --target "${{ github.sha }}" --title "LoL Recorder ($date, build ${{ github.run_number }})" --notes $notes --latest
