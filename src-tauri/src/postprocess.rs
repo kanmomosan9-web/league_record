@@ -177,13 +177,15 @@ pub fn highlight_times(metadata: &GameMetadata, options: &HighlightOptions) -> V
     times
 }
 
+const KEYFRAME_INTERVAL_SECS: f64 = 2.0;
+
 fn segments(times: &[f64], before: f64, after: f64) -> Vec<(f64, f64)> {
     let mut segments: Vec<(f64, f64)> = Vec::new();
     for time in times {
         let start = (time - before).max(0.0);
         let end = time + after;
         match segments.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            Some(last) if start <= last.1 + KEYFRAME_INTERVAL_SECS => last.1 = last.1.max(end),
             _ => segments.push((start, end)),
         }
     }
@@ -288,5 +290,11 @@ mod tests {
     #[test]
     fn empty_input() {
         assert!(segments(&[], 5.0, 3.0).is_empty());
+    }
+
+    #[test]
+    fn gaps_shorter_than_keyframe_interval_merge() {
+        assert_eq!(segments(&[10.0, 19.5], 5.0, 3.0), vec![(5.0, 22.5)]);
+        assert_eq!(segments(&[10.0, 20.5], 5.0, 3.0), vec![(5.0, 13.0), (15.5, 23.5)]);
     }
 }
