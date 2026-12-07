@@ -38,6 +38,8 @@ pub struct GameMetadata {
     pub ingame_time_rec_start_offset: f64,
     #[serde(default)]
     pub highlights: Vec<f64>,
+    #[serde(default)]
+    pub audio_tracks: Vec<String>,
     pub queue: Queue,
     pub player: lcu::Player,
     pub champion_name: String,
@@ -55,6 +57,8 @@ pub struct Deferred {
     pub ingame_time_rec_start_offset: f64,
     #[serde(default)]
     pub highlights: Vec<f64>,
+    #[serde(default)]
+    pub audio_tracks: Vec<String>,
 }
 
 #[cfg_attr(test, derive(specta::Type))]

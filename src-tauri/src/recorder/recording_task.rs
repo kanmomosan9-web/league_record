@@ -1,7 +1,7 @@
 use std::{fmt::Display, path::PathBuf, time::Duration};
 
 use anyhow::{bail, Result};
-use libobs_recorder::settings::{RateControl, RecorderSettings, Resolution, StdResolution, Window};
+use libobs_recorder::settings::{AudioSource, AudioTrack, RateControl, RecorderSettings, Resolution, StdResolution, Window};
 use libobs_recorder::Recorder;
 use shaco::ingame::IngameClient;
 use tauri::async_runtime::{self, JoinHandle};
@@ -32,6 +32,12 @@ pub struct Metadata {
     pub match_id: MatchId,
     pub output_filepath: PathBuf,
     pub ingame_time_rec_start_offset: f64,
+}
+
+pub struct ConfiguredRecorder {
+    recorder: Recorder,
+    output_filepath: PathBuf,
+    audio_tracks: Vec<String>,
 }
 
 impl Display for Metadata {
@@ -82,7 +88,11 @@ impl RecordingTask {
     }
 
     async fn record(ctx: GameCtx) -> Result<(Recorder, Metadata)> {
-        let (mut recorder, output_filepath) = cancellable!(Self::setup_recorder(&ctx), ctx.cancel_token, Result)?;
+        let ConfiguredRecorder {
+            mut recorder,
+            output_filepath,
+            audio_tracks,
+        } = cancellable!(Self::setup_recorder(&ctx), ctx.cancel_token, Result)?;
 
         // ingame_client timeout is 200ms, so no need to make cancellable with token
         let ingame_client = IngameClient::new();
@@ -126,6 +136,7 @@ impl RecordingTask {
             match_id: ctx.match_id.clone(),
             ingame_time_rec_start_offset,
             highlights: vec![],
+            audio_tracks,
         });
         if let Err(e) = action::save_recording_metadata(&output_filepath, &metadata_file) {
             log::info!("failed to save MetadataFile: {e}")
@@ -140,7 +151,7 @@ impl RecordingTask {
         Ok((recorder, metadata))
     }
 
-    async fn setup_recorder(ctx: &GameCtx) -> Result<(Recorder, PathBuf)> {
+    async fn setup_recorder(ctx: &GameCtx) -> Result<ConfiguredRecorder> {
         let settings_state = ctx.app_handle.state::<SettingsWrapper>();
 
         let window_size = Self::get_window_size().await?;
@@ -166,7 +177,12 @@ impl RecordingTask {
         );
         settings.set_framerate(settings_state.get_framerate());
         settings.set_rate_control(RateControl::CQP(settings_state.get_encoding_quality()));
-        settings.set_audio_source(settings_state.get_audio_source());
+        let (tracks, audio_tracks) = Self::audio_tracks(&settings_state);
+        if tracks.is_empty() {
+            settings.set_audio_source(AudioSource::NONE);
+        } else {
+            settings.set_audio_tracks(tracks);
+        }
 
         let mut recorder = Recorder::new_with_paths(
             ctx.app_handle
@@ -186,7 +202,29 @@ impl RecordingTask {
         log::info!("Available encoders for adapter: {:?}", recorder.available_encoders());
         log::info!("Selected encoder: {:?}", recorder.selected_encoder());
 
-        Ok((recorder, filename_path))
+        Ok(ConfiguredRecorder {
+            recorder,
+            output_filepath: filename_path,
+            audio_tracks,
+        })
+    }
+
+    fn audio_tracks(settings: &SettingsWrapper) -> (Vec<AudioTrack>, Vec<String>) {
+        let mut tracks = Vec::new();
+        let mut names = Vec::new();
+        if settings.record_game_audio() {
+            tracks.push(AudioTrack::Game);
+            names.push(String::from("ゲーム"));
+        }
+        if settings.record_microphone() {
+            tracks.push(AudioTrack::Microphone);
+            names.push(String::from("マイク"));
+        }
+        for executable in settings.record_applications() {
+            names.push(application_name(&executable));
+            tracks.push(AudioTrack::Application(executable));
+        }
+        (tracks, names)
     }
 
     async fn get_window_size() -> Result<Resolution> {
@@ -199,5 +237,17 @@ impl RecordingTask {
         }
 
         bail!("unable to get window size");
+    }
+}
+
+fn application_name(executable: &str) -> String {
+    let stem = executable
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(executable, |(stem, _)| stem);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }

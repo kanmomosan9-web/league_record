@@ -12,7 +12,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 riot_datatypes = { path = "riot_datatypes" }
 
-libobs-recorder = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git" }
+libobs-recorder = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git", branch = "lol-recorder" }
 riot_local_auth = { git = "https://github.com/FFFFFFFXXXXXXX/riot_local_auth" }
 shaco = { git = "https://github.com/FFFFFFFXXXXXXX/Shaco" }
 
@@ -90,8 +90,8 @@ windows = { version = "0.62.2", features = [
 
 [build-dependencies]
 tauri-build = { version = "2.3.0", features = [] }
-libobs-recorder = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git", artifact = "bin:extprocess_recorder" }
-build-helper = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git" }
+libobs-recorder = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git", branch = "lol-recorder", artifact = "bin:extprocess_recorder" }
+build-helper = { git = "https://github.com/kanmomosan9-web/libobs-recorder.git", branch = "lol-recorder" }
 
 [dev-dependencies]
 riot_datatypes = { workspace = true, features = ["specta"] }

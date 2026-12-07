@@ -190,11 +190,13 @@ pub mod action {
                 ingame_time_rec_start_offset,
                 favorite,
                 highlights,
+                audio_tracks,
             }) if fetch => {
                 let mut metadata =
                     async_runtime::block_on(recorder::process_data(ingame_time_rec_start_offset, match_id))?;
                 metadata.favorite = favorite;
                 metadata.highlights = highlights;
+                metadata.audio_tracks = audio_tracks;
                 let metadata_file = MetadataFile::Metadata(metadata);
                 if let Err(e) = save_recording_metadata(&metadata_path, &metadata_file) {
                     log::error!("failed to save re-processed game metadata: {e}");

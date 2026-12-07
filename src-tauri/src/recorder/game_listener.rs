@@ -208,6 +208,7 @@ impl GameListener {
                                 {
                                     game_metadata.favorite = deferred.favorite;
                                     game_metadata.highlights = deferred.highlights;
+                                    game_metadata.audio_tracks = deferred.audio_tracks;
                                 }
 
                                 let result = action::save_recording_metadata(

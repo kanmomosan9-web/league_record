@@ -218,6 +218,18 @@ impl SettingsWrapper {
         self.0.read().unwrap().status_hotkey.clone()
     }
 
+    pub fn record_game_audio(&self) -> bool {
+        self.0.read().unwrap().record_game_audio
+    }
+
+    pub fn record_microphone(&self) -> bool {
+        self.0.read().unwrap().record_microphone
+    }
+
+    pub fn record_applications(&self) -> Vec<String> {
+        self.0.read().unwrap().record_applications.clone()
+    }
+
     pub fn ensure_settings_exist(settings_file: &Path) -> bool {
         if !settings_file.is_file() {
             // get directory of settings file
@@ -257,6 +269,9 @@ pub struct Settings {
     confirm_delete: bool,
     hightlight_hotkey: Option<String>,
     status_hotkey: Option<String>,
+    record_game_audio: bool,
+    record_microphone: bool,
+    record_applications: Vec<String>,
 }
 
 const DEFAULT_UPDATE_CHECK: bool = true;
@@ -285,6 +300,11 @@ fn default_status_hotkey() -> Option<String> {
 }
 
 #[inline]
+fn default_record_applications() -> Vec<String> {
+    vec![String::from("brave.exe"), String::from("Discord.exe")]
+}
+
+#[inline]
 fn default_framerate() -> Framerate {
     Framerate::new(30, 1)
 }
@@ -308,6 +328,9 @@ impl Default for Settings {
             confirm_delete: DEFAULT_CONFIRM_DELETE,
             hightlight_hotkey: None,
             status_hotkey: default_status_hotkey(),
+            record_game_audio: true,
+            record_microphone: true,
+            record_applications: default_record_applications(),
         }
     }
 }
@@ -379,6 +402,12 @@ impl<'de> Deserialize<'de> for Settings {
                         }
                         "hightlightHotkey" => {
                             settings.hightlight_hotkey = map.next_value().ok();
+                        }
+                        "recordGameAudio" => settings.record_game_audio = map.next_value().unwrap_or(true),
+                        "recordMicrophone" => settings.record_microphone = map.next_value().unwrap_or(true),
+                        "recordApplications" => {
+                            settings.record_applications =
+                                map.next_value().unwrap_or_else(|_| default_record_applications());
                         }
                         "statusHotkey" => {
                             settings.status_hotkey = map.next_value().unwrap_or_else(|_| default_status_hotkey());
