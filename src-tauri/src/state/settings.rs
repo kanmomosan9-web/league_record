@@ -87,6 +87,7 @@ impl SettingsWrapper {
                 let old_marker_flags = settings.get_marker_flags();
                 let old_log = settings.debug_log();
                 let old_hightlight_hotkey = settings.hightlight_hotkey();
+                let old_status_hotkey = settings.status_hotkey();
 
                 // hardcode 'notepad' since league_record currently only works on windows anyways
                 if let Err(e) = Command::new("notepad").arg(settings_file).status() {
@@ -133,6 +134,11 @@ impl SettingsWrapper {
                 let hightlight_hotkey = settings.hightlight_hotkey();
                 if hightlight_hotkey != old_hightlight_hotkey {
                     app_handle.update_hightlight_hotkey();
+                }
+
+                let status_hotkey = settings.status_hotkey();
+                if status_hotkey != old_status_hotkey {
+                    crate::status_overlay::set_hotkey(status_hotkey.as_deref());
                 }
 
                 app_handle.cleanup_recordings();
@@ -208,6 +214,10 @@ impl SettingsWrapper {
         self.0.read().unwrap().hightlight_hotkey.clone()
     }
 
+    pub fn status_hotkey(&self) -> Option<String> {
+        self.0.read().unwrap().status_hotkey.clone()
+    }
+
     pub fn ensure_settings_exist(settings_file: &Path) -> bool {
         if !settings_file.is_file() {
             // get directory of settings file
@@ -246,6 +256,7 @@ pub struct Settings {
     max_recordings_size_gb: Option<u64>,
     confirm_delete: bool,
     hightlight_hotkey: Option<String>,
+    status_hotkey: Option<String>,
 }
 
 const DEFAULT_UPDATE_CHECK: bool = true;
@@ -266,6 +277,11 @@ fn default_recordings_folder() -> PathBuf {
 #[inline]
 fn default_filename_format() -> String {
     String::from("%Y-%m-%d_%H-%M.mp4")
+}
+
+#[inline]
+fn default_status_hotkey() -> Option<String> {
+    Some(String::from("alt+x"))
 }
 
 #[inline]
@@ -291,6 +307,7 @@ impl Default for Settings {
             max_recordings_size_gb: DEFAULT_MAX_RECORDINGS_SIZE_GB,
             confirm_delete: DEFAULT_CONFIRM_DELETE,
             hightlight_hotkey: None,
+            status_hotkey: default_status_hotkey(),
         }
     }
 }
@@ -362,6 +379,9 @@ impl<'de> Deserialize<'de> for Settings {
                         }
                         "hightlightHotkey" => {
                             settings.hightlight_hotkey = map.next_value().ok();
+                        }
+                        "statusHotkey" => {
+                            settings.status_hotkey = map.next_value().unwrap_or_else(|_| default_status_hotkey());
                         }
                         _ => { /* ignored */ }
                     }

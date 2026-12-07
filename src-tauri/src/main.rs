@@ -10,6 +10,7 @@ mod filewatcher;
 mod generate_bindings;
 mod recorder;
 mod state;
+mod status_overlay;
 mod util;
 
 fn main() {

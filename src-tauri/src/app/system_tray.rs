@@ -61,6 +61,7 @@ impl SystemTrayManager for AppHandle {
 
     fn set_tray_menu_recording(&self, recording: bool) {
         self.state::<TrayState>().set_recording(recording);
+        crate::status_overlay::set_recording(recording);
 
         self.tray_by_id(constants::TRAY_ID)
             .unwrap()
