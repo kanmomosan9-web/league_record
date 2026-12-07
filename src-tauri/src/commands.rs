@@ -240,6 +240,14 @@ pub async fn create_highlight(video_id: String, app_handle: AppHandle) -> Result
 }
 
 #[tauri::command]
+pub async fn check_black_video(video_id: String, app_handle: AppHandle) -> bool {
+    let video = app_handle.state::<SettingsWrapper>().get_recordings_path().join(video_id);
+    async_runtime::spawn_blocking(move || postprocess::looks_black(&app_handle, &video).unwrap_or(false))
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 pub fn show_in_folder(path: PathBuf, settings: State<SettingsWrapper>) {
     let inside_recordings = match (path.canonicalize(), settings.get_recordings_path().canonicalize()) {
         (Ok(path), Ok(root)) => path.starts_with(root),

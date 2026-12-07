@@ -128,6 +128,22 @@ pub fn extract_audio_tracks(app_handle: &AppHandle, video: &Path, count: usize) 
     Ok(files)
 }
 
+pub fn looks_black(app_handle: &AppHandle, video: &Path) -> Result<bool> {
+    let mut command = ffmpeg(app_handle)?;
+    command
+        .args(["-loglevel", "info", "-ss", "5", "-t", "30", "-i"])
+        .arg(video)
+        .args(["-an", "-vf", "blackdetect=d=0.5:pix_th=0.05", "-f", "null", "-"]);
+    let output = command.output().context("failed to start ffmpeg")?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    let black: f64 = log
+        .lines()
+        .filter_map(|line| line.split("black_duration:").nth(1))
+        .filter_map(|value| value.trim().split_whitespace().next()?.parse::<f64>().ok())
+        .sum();
+    Ok(black >= 20.0)
+}
+
 pub fn highlight_times(metadata: &GameMetadata, options: &HighlightOptions) -> Vec<f64> {
     let participant = metadata.participant_id;
     let offset = metadata.ingame_time_rec_start_offset;

@@ -192,4 +192,5 @@ export const commands = {
     createHighlight: (videoId: string) => invoke<string | null>("create_highlight", { videoId }),
     showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
     isRecording: () => invoke<boolean>("is_recording"),
+    checkBlackVideo: (videoId: string) => invoke<boolean>("check_black_video", { videoId }),
 };

@@ -72,7 +72,6 @@ export class Player {
         });
         video.addEventListener("ended", () => this.updatePlayButton());
         video.addEventListener("error", () => this.showError(mediaErrorText(video.error)));
-        video.addEventListener("loadeddata", () => this.showError(null));
 
         byId("big-play").addEventListener("click", () => this.togglePlay());
         byId("play").addEventListener("click", () => this.togglePlay());
@@ -142,7 +141,16 @@ export class Player {
         this.updatePlayButton();
 
         await this.refreshHighlight();
+        void this.checkBlack(recording.videoId, token);
         await this.loadTracks(token);
+    }
+
+    private async checkBlack(videoId: string, token: number): Promise<void> {
+        const black = await commands.checkBlackVideo(videoId);
+        if (!black || token !== this.loadToken) return;
+        this.showError(
+            "この録画は映像が真っ黒です。設定の「画面の取り込み方式」を「ウィンドウ」にして、LoLをボーダーレスかウィンドウモードで遊ぶと映るようになります。",
+        );
     }
 
     public async refresh(recording: Recording): Promise<void> {
