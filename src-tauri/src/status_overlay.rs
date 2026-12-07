@@ -57,6 +57,9 @@ pub fn set_marker_hotkey(chord: Option<&str>, callback: impl Fn() + Send + 'stat
 }
 
 fn store_hotkey(slot: usize, chord: Option<&str>) {
+    if std::env::var_os("LOLREC_OVERLAY").is_none() {
+        return;
+    }
     let parsed = chord.and_then(parse_chord);
     if chord.is_some() && parsed.is_none() {
         log::warn!("invalid hotkey: {chord:?}");
