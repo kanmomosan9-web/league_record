@@ -1,0 +1,11 @@
+{
+  "identifier": "overlay",
+  "description": "recording status window",
+  "local": true,
+  "windows": [
+    "status"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging"
+  ]
+}

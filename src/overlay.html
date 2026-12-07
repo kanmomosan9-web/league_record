@@ -17,16 +17,13 @@
                 height: 100%;
                 display: flex;
                 align-items: center;
-                gap: 12px;
-                padding: 0 18px;
+                gap: 10px;
+                padding: 0 8px 0 16px;
                 border-radius: 12px;
                 background: rgba(15, 17, 21, 0.92);
                 border: 1px solid #3a404c;
                 color: #e7e9ee;
-                font-size: 19px;
-                font-weight: 700;
-                letter-spacing: 0.5px;
-                white-space: nowrap;
+                cursor: move;
             }
             .dot {
                 flex: none;
@@ -39,16 +36,99 @@
                 border-radius: 50%;
                 background: #ff5a5f;
             }
+            .text {
+                flex: 1;
+                font-size: 17px;
+                font-weight: 700;
+                letter-spacing: 0.5px;
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
+            }
+            button {
+                flex: none;
+                height: 36px;
+                padding: 0 14px;
+                border-radius: 8px;
+                border: 1px solid #3a404c;
+                background: #1d2129;
+                color: #ffffff;
+                font: inherit;
+                font-size: 14px;
+                font-weight: 700;
+                cursor: pointer;
+            }
+            button.start {
+                background: #ff5a5f;
+                border-color: #ff5a5f;
+            }
+            button:disabled {
+                opacity: 0.6;
+                cursor: default;
+            }
         </style>
     </head>
     <body>
-        <div class="pill"><span id="dot" class="dot"></span><span id="text"></span></div>
+        <div class="pill" data-tauri-drag-region>
+            <span id="dot" class="dot" data-tauri-drag-region></span>
+            <span id="text" class="text" data-tauri-drag-region></span>
+            <button type="button" id="action"></button>
+        </div>
         <script>
-            window.__setStatus = function (status) {
-                document.getElementById("text").textContent = status.text;
-                document.getElementById("dot").classList.toggle("rec", status.recording);
+            const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+            const text = document.getElementById("text");
+            const dot = document.getElementById("dot");
+            const action = document.getElementById("action");
+            let flashUntil = 0;
+            let busy = false;
+
+            const clock = (secs) => {
+                const h = Math.floor(secs / 3600);
+                const m = Math.floor((secs % 3600) / 60);
+                const s = String(secs % 60).padStart(2, "0");
+                return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
             };
-            window.__setStatus(window.__STATUS__ || { text: "", recording: false });
+
+            const render = (status) => {
+                dot.classList.toggle("rec", status.recording);
+                if (Date.now() > flashUntil) text.textContent = status.recording ? `REC  ${clock(status.elapsed)}` : "録画していません";
+                action.textContent = busy ? "…" : status.recording ? "録画終了" : "録画開始";
+                action.classList.toggle("start", !status.recording);
+                action.disabled = busy;
+            };
+
+            const refresh = async () => {
+                try {
+                    render(await invoke("get_recording_status"));
+                } catch {
+                    text.textContent = "状態を取得できません";
+                }
+            };
+
+            window.__flash = (message) => {
+                flashUntil = Date.now() + 2000;
+                text.textContent = message;
+            };
+
+            action.addEventListener("click", async () => {
+                if (busy) return;
+                busy = true;
+                await refresh();
+                try {
+                    render(await invoke("toggle_recording"));
+                } catch (error) {
+                    window.__flash(String(error));
+                } finally {
+                    busy = false;
+                    await refresh();
+                    invoke("overlay_release_focus");
+                }
+            });
+            document.addEventListener("pointerup", (event) => {
+                if (event.target !== action) invoke("overlay_release_focus");
+            });
+
+            refresh();
+            setInterval(refresh, 500);
         </script>
     </body>
 </html>

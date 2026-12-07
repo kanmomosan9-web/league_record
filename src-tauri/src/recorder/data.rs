@@ -68,6 +68,8 @@ pub struct Deferred {
 #[serde(rename_all = "camelCase")]
 pub struct NoData {
     pub favorite: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_tracks: Vec<String>,
 }
 
 // seperate struct for frontend compatability since Specta is a bit limited for now and doesn't support some of the

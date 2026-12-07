@@ -103,7 +103,7 @@ export type Deferred = {
     audioTracks?: string[];
 };
 
-export type NoData = { favorite: boolean };
+export type NoData = { favorite: boolean; audioTracks?: string[] };
 
 export type MetadataFile = { Metadata: GameMetadata } | { Deferred: Deferred } | { NoData: NoData };
 

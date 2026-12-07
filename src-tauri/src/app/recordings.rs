@@ -42,6 +42,8 @@ impl RecordingManager for AppHandle {
     }
 
     fn cleanup_recordings(&self) {
+        let settings = self.state::<SettingsWrapper>();
+        crate::trash::purge_expired(&settings.get_recordings_path(), settings.trash_days());
         self.cleanup_recordings_by_age();
         self.cleanup_recordings_by_size();
     }
@@ -181,7 +183,10 @@ pub mod action {
             let reader = BufReader::new(File::open(&metadata_path)?);
             serde_json::from_reader::<_, MetadataFile>(reader)?
         } else {
-            let metadata_file = MetadataFile::NoData(NoData { favorite: false });
+            let metadata_file = MetadataFile::NoData(NoData {
+                favorite: false,
+                audio_tracks: vec![],
+            });
             save_recording_metadata(&metadata_path, &metadata_file)?;
             metadata_file
         };

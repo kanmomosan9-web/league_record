@@ -1,18 +1,20 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::plugin::TauriPlugin;
-use tauri::{async_runtime, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, Wry};
+use tauri::{async_runtime, AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WindowEvent, Wry};
 
 const LABEL: &str = "status";
-const SHOW_FOR: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const POSITION_FILE: &str = "overlay.json";
+const WIDTH: f64 = 300.0;
+const HEIGHT: f64 = 56.0;
 
 static RECORDING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 static STATUS_CHORD: Mutex<Option<Chord>> = Mutex::new(None);
 static MARKER_CHORD: Mutex<Option<Chord>> = Mutex::new(None);
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+static POSITION: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static PREVIOUS_FOREGROUND: Mutex<isize> = Mutex::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord {
@@ -130,10 +132,10 @@ fn poll_hotkeys(app_handle: &AppHandle) {
             let recording = RECORDING_SINCE.lock().unwrap().is_some();
             if recording {
                 let _ = app_handle.emit_to(EventTarget::App, "shortcut-event", "");
+                flash(app_handle, "印を付けました");
             }
-            show(app_handle, true);
         } else if status_down && !status_was_down {
-            show(app_handle, false);
+            toggle(app_handle);
         }
 
         status_was_down = status_down;
@@ -160,20 +162,41 @@ fn key_down(virtual_key: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(virtual_key)) as u16 & 0x8000 != 0 }
 }
 
-fn status_text(marked: bool) -> (String, bool) {
-    match *RECORDING_SINCE.lock().unwrap() {
-        Some(_) if marked => (String::from("印を付けました"), true),
-        Some(since) => {
-            let secs = since.elapsed().as_secs();
-            let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-            let time = if h > 0 {
-                format!("{h}:{m:02}:{s:02}")
-            } else {
-                format!("{m}:{s:02}")
-            };
-            (format!("REC  {time}"), true)
-        }
-        None => (String::from("録画していません"), false),
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatus {
+    recording: bool,
+    manual: bool,
+    elapsed: u64,
+}
+
+pub fn status() -> RecordingStatus {
+    let since = *RECORDING_SINCE.lock().unwrap();
+    RecordingStatus {
+        recording: since.is_some(),
+        manual: crate::manual::is_active(),
+        elapsed: since.map_or(0, |since| since.elapsed().as_secs()),
+    }
+}
+
+fn position_file(app_handle: &AppHandle) -> Option<std::path::PathBuf> {
+    app_handle.path().app_config_dir().ok().map(|dir| dir.join(POSITION_FILE))
+}
+
+fn saved_position(app_handle: &AppHandle) -> Option<(i32, i32)> {
+    let mut position = POSITION.lock().unwrap();
+    if position.is_none() {
+        *position = position_file(app_handle)
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|text| serde_json::from_str::<(i32, i32)>(&text).ok());
+    }
+    *position
+}
+
+fn save_position(app_handle: &AppHandle, x: i32, y: i32) {
+    *POSITION.lock().unwrap() = Some((x, y));
+    if let Some(file) = position_file(app_handle) {
+        _ = std::fs::write(file, format!("[{x},{y}]"));
     }
 }
 
@@ -198,54 +221,71 @@ fn foreground_monitor() -> Option<(i32, i32, i32, f64)> {
     }
 }
 
-fn show(app_handle: &AppHandle, marked: bool) {
-    let (text, recording) = status_text(marked);
-    let payload = serde_json::json!({ "text": text, "recording": recording }).to_string();
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let app_handle = app_handle.clone();
+pub fn restore_focus() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    let previous = *PREVIOUS_FOREGROUND.lock().unwrap();
+    if previous != 0 {
+        unsafe {
+            _ = SetForegroundWindow(HWND(previous as *mut core::ffi::c_void));
+        }
+    }
+}
 
+fn flash(app_handle: &AppHandle, text: &str) {
+    if let Some(window) = app_handle.get_webview_window(LABEL) {
+        let payload = serde_json::to_string(text).unwrap_or_default();
+        _ = window.eval(format!("window.__flash && window.__flash({payload})"));
+    }
+}
+
+fn toggle(app_handle: &AppHandle) {
+    let app_handle = app_handle.clone();
     async_runtime::spawn(async move {
         if let Some(window) = app_handle.get_webview_window(LABEL) {
-            _ = window.eval(format!("window.__setStatus && window.__setStatus({payload})"));
-        } else {
-            let (right, top, left, scale) = foreground_monitor().unwrap_or((1920, 0, 0, 1.0));
-            let width = (240.0 * scale).round() as u32;
-            let height = (52.0 * scale).round() as u32;
-            let x = (right - width as i32 - (24.0 * scale).round() as i32).max(left);
-            let y = top + (24.0 * scale).round() as i32;
-
-            let built = tauri::WebviewWindowBuilder::new(&app_handle, LABEL, WebviewUrl::App("overlay.html".into()))
-                .initialization_script(format!("window.__STATUS__ = {payload};"))
-                .title("LoL Recorder")
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .inner_size(f64::from(width) / scale, f64::from(height) / scale)
-                .position(f64::from(x) / scale, f64::from(y) / scale)
-                .focused(false)
-                .visible(true)
-                .build();
-            match built {
-                Ok(window) => {
-                    _ = window.set_ignore_cursor_events(true);
-                    _ = window.set_position(PhysicalPosition::new(x, y));
-                    _ = window.set_size(PhysicalSize::new(width, height));
-                }
-                Err(e) => {
-                    log::error!("failed to create status window: {e}");
-                    return;
-                }
-            }
+            _ = window.close();
+            return;
         }
 
-        tokio::time::sleep(SHOW_FOR).await;
-        if GENERATION.load(Ordering::SeqCst) == generation {
-            if let Some(window) = app_handle.get_webview_window(LABEL) {
-                _ = window.close();
+        {
+            use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            *PREVIOUS_FOREGROUND.lock().unwrap() = unsafe { GetForegroundWindow() }.0 as isize;
+        }
+
+        let (right, top, left, scale) = foreground_monitor().unwrap_or((1920, 0, 0, 1.0));
+        let width = (WIDTH * scale).round() as u32;
+        let height = (HEIGHT * scale).round() as u32;
+        let (x, y) = saved_position(&app_handle).unwrap_or_else(|| {
+            let x = (right - width as i32 - (24.0 * scale).round() as i32).max(left);
+            let y = top + (24.0 * scale).round() as i32;
+            (x, y)
+        });
+
+        let built = tauri::WebviewWindowBuilder::new(&app_handle, LABEL, WebviewUrl::App("overlay.html".into()))
+            .title("LoL Recorder")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .inner_size(WIDTH, HEIGHT)
+            .position(f64::from(x) / scale, f64::from(y) / scale)
+            .focused(false)
+            .visible(true)
+            .build();
+        match built {
+            Ok(window) => {
+                _ = window.set_position(PhysicalPosition::new(x, y));
+                _ = window.set_size(PhysicalSize::new(width, height));
+                let handle = app_handle.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::Moved(position) = event {
+                        save_position(&handle, position.x, position.y);
+                    }
+                });
             }
+            Err(e) => log::error!("failed to create status window: {e}"),
         }
     });
 }

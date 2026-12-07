@@ -884,7 +884,7 @@ export class Player {
             if (!file) return false;
             if ("Metadata" in file) return (file.Metadata.audioTracks ?? []).length > 0;
             if ("Deferred" in file) return (file.Deferred.audioTracks ?? []).length > 0;
-            return false;
+            return (file.NoData.audioTracks ?? []).length > 0;
         })();
         this.renderTracks();
         if (!hasTracks) {

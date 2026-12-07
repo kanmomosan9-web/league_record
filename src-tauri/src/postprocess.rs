@@ -103,27 +103,29 @@ fn sanitize_file_name(name: &str) -> String {
     }
 }
 
-pub fn queue_label(metadata: &GameMetadata) -> String {
-    match metadata.queue.id {
-        -1 => String::from("練習ツール"),
-        0 => String::from("カスタム"),
-        _ => metadata.queue.name.clone(),
-    }
-}
-
-pub fn video_title(kind: &str, metadata: &GameMetadata) -> String {
+pub fn video_title(app_handle: &AppHandle, kind: &str, metadata: &GameMetadata) -> String {
     let stats = &metadata.stats;
     sanitize_file_name(&format!(
         "{kind} - {} - {}_{}_{} - {}",
-        metadata.champion_name,
+        crate::names::champion_name(app_handle, metadata),
         stats.kills,
         stats.deaths,
         stats.assists,
-        queue_label(metadata)
+        crate::names::queue_name(i64::from(metadata.queue.id), metadata.queue.is_ranked)
     ))
 }
 
-fn unique_video_path(folder: &Path, title: &str) -> PathBuf {
+fn ascii_or(text: &str, fallback: &str) -> String {
+    let ascii: String = text.chars().filter(char::is_ascii).collect();
+    let trimmed = ascii.trim();
+    if trimmed.is_empty() {
+        String::from(fallback)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn unique_video_path(folder: &Path, title: &str) -> PathBuf {
     let mut candidate = folder.join(format!("{title}.mp4"));
     let mut number = 2;
     while candidate.exists() || candidate.with_extension("json").exists() {
@@ -133,9 +135,9 @@ fn unique_video_path(folder: &Path, title: &str) -> PathBuf {
     candidate
 }
 
-fn rename_finished_recording(video: &Path, metadata: &GameMetadata) -> Option<PathBuf> {
+fn rename_finished_recording(app_handle: &AppHandle, video: &Path, metadata: &GameMetadata) -> Option<PathBuf> {
     let folder = video.parent()?;
-    let target = unique_video_path(folder, &video_title("フル録画", metadata));
+    let target = unique_video_path(folder, &video_title(app_handle, "Full", metadata));
     let new_name = target.file_name()?.to_string_lossy().into_owned();
     for _ in 0..15 {
         match action::rename_recording(video.to_path_buf(), new_name.clone()) {
@@ -231,7 +233,7 @@ pub fn audio_track_names(metadata: &MetadataFile) -> Vec<String> {
     match metadata {
         MetadataFile::Metadata(metadata) => metadata.audio_tracks.clone(),
         MetadataFile::Deferred(deferred) => deferred.audio_tracks.clone(),
-        MetadataFile::NoData(_) => vec![],
+        MetadataFile::NoData(no_data) => no_data.audio_tracks.clone(),
     }
 }
 
@@ -371,7 +373,14 @@ fn save_derived_metadata(source: &Path, output: &Path, segments: &[(f64, f64)], 
             }
             MetadataFile::Metadata(derived)
         }
-        _ => MetadataFile::NoData(crate::recorder::NoData { favorite: false }),
+        Ok(MetadataFile::NoData(source)) => MetadataFile::NoData(crate::recorder::NoData {
+            favorite: false,
+            audio_tracks: if keep_tracks { source.audio_tracks } else { vec![] },
+        }),
+        _ => MetadataFile::NoData(crate::recorder::NoData {
+            favorite: false,
+            audio_tracks: vec![],
+        }),
     };
     if let Err(e) = action::save_recording_metadata(output, &metadata) {
         log::error!("failed to save metadata for {}: {e}", output.display());
@@ -448,9 +457,9 @@ pub fn export_video(app_handle: &AppHandle, video: &Path, range: Option<(f64, f6
     let folder = clips_folder(video);
     fs::create_dir_all(&folder)?;
     let title = match (&metadata, range) {
-        (Some(MetadataFile::Metadata(game)), Some(_)) => video_title("クリップ", game),
-        (_, Some(_)) => sanitize_file_name(&format!("クリップ - {}", stem(video))),
-        (_, None) => sanitize_file_name(&format!("{}（音声を編集）", stem(video))),
+        (Some(MetadataFile::Metadata(game)), Some(_)) => video_title(app_handle, "Clip", game),
+        (_, Some(_)) => sanitize_file_name(&format!("Clip - {}", ascii_or(&stem(video), "Video"))),
+        (_, None) => sanitize_file_name(&format!("{} (audio edited)", ascii_or(&stem(video), "Video"))),
     };
     let output = unique_video_path(&folder, &title);
 
@@ -514,7 +523,7 @@ pub fn create_highlight(
 
     let highlights = video.with_file_name(HIGHLIGHTS_FOLDER);
     fs::create_dir_all(&highlights)?;
-    let output = unique_video_path(&highlights, &video_title("ハイライト", metadata));
+    let output = unique_video_path(&highlights, &video_title(app_handle, "Highlight", metadata));
     let parts_dir = video.with_file_name(HIGHLIGHTS_FOLDER).join(format!(".parts_{}", stem(video)));
     fs::create_dir_all(&parts_dir)?;
 
@@ -553,10 +562,15 @@ pub fn create_highlight(
 pub fn after_game(app_handle: &AppHandle, video: &Path) {
     let Ok(metadata) = action::get_recording_metadata(video, false) else { return };
     let renamed = match &metadata {
-        MetadataFile::Metadata(game) => rename_finished_recording(video, game),
+        MetadataFile::Metadata(game) => rename_finished_recording(app_handle, video, game),
         _ => None,
     };
     let video = renamed.as_deref().unwrap_or(video);
+    if renamed.is_some() {
+        if let Err(e) = app_handle.send_event(AppEvent::RecordingsChanged { payload: () }) {
+            log::error!("failed to send event: {e}");
+        }
+    }
 
     let track_count = audio_track_names(&metadata).len();
     if track_count > 0 {

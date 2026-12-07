@@ -52,7 +52,8 @@ tauri-plugin-log = "2.6.0"
 tauri-plugin-dialog = "2.3.0"
 tauri-plugin-clipboard-manager = "2.1.11"
 
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+reqwest = "0.13"
 tokio-util = { workspace = true, features = ["io"] }
 futures-util = { workspace = true }
 console-subscriber = { version = "0.4.0", optional = true }
@@ -83,6 +84,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_System_Threading",
+    "Win32_Graphics_Dwm",
 ] }
 [target.'cfg(target_os = "macos")'.dependencies]
 

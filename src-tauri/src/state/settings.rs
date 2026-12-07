@@ -197,6 +197,10 @@ impl SettingsWrapper {
         self.0.read().unwrap().run_as_admin
     }
 
+    pub fn trash_days(&self) -> u64 {
+        self.0.read().unwrap().trash_days
+    }
+
     pub fn max_recording_age(&self) -> Option<u64> {
         self.0.read().unwrap().max_recording_age_days
     }
@@ -292,6 +296,7 @@ pub struct Settings {
     only_record_ranked: bool,
     autostart: bool,
     run_as_admin: bool,
+    trash_days: u64,
     max_recording_age_days: Option<u64>,
     max_recordings_size_gb: Option<u64>,
     confirm_delete: bool,
@@ -372,6 +377,7 @@ impl Default for Settings {
             only_record_ranked: DEFAULT_ONLY_RECORD_RANKED,
             autostart: DEFAULT_AUTOSTART,
             run_as_admin: true,
+            trash_days: 30,
             max_recording_age_days: DEFAULT_MAX_RECORDING_AGE_DAYS,
             max_recordings_size_gb: DEFAULT_MAX_RECORDINGS_SIZE_GB,
             confirm_delete: DEFAULT_CONFIRM_DELETE,
@@ -483,6 +489,7 @@ impl<'de> Deserialize<'de> for Settings {
                         "highlightDeaths" => settings.highlight_deaths = map.next_value().unwrap_or(false),
                         "highlightObjectives" => settings.highlight_objectives = map.next_value().unwrap_or(false),
                         "runAsAdmin" => settings.run_as_admin = map.next_value().unwrap_or(true),
+                        "trashDays" => settings.trash_days = map.next_value().unwrap_or(30).clamp(1, 365),
                         "statusHotkey" => {
                             settings.status_hotkey = map.next_value().unwrap_or_else(|_| default_status_hotkey());
                         }

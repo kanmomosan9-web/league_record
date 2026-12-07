@@ -111,12 +111,16 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
     // sort by time created (index 0 is newest)
     recordings.sort_by(|a, b| compare_time(a, b).unwrap_or(Ordering::Equal));
     let mut ret = Vec::new();
+    let mut deferred = Vec::new();
     for path in recordings {
         if let Some(video_id) = path
             .file_name()
             .and_then(|fname| fname.to_os_string().into_string().ok())
         {
-            let metadata = action::get_recording_metadata(&path, true).ok();
+            let metadata = action::get_recording_metadata(&path, false).ok();
+            if matches!(metadata, Some(MetadataFile::Deferred(_))) && finished_long_ago(&path) {
+                deferred.push(path.clone());
+            }
             let has_highlight = postprocess::highlight_path(&path).is_file();
             let recorded_at = metadata_time_ms(&path);
             ret.push(Recording {
@@ -173,7 +177,46 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
             _ => {}
         }
     }
+    fetch_deferred_in_background(app_handle, deferred);
     ret
+}
+
+fn finished_long_ago(video: &Path) -> bool {
+    metadata(video.with_extension("json"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|elapsed| elapsed.as_secs() > 600)
+}
+
+static FETCHING_DEFERRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn fetch_deferred_in_background(app_handle: AppHandle, videos: Vec<PathBuf>) {
+    use std::sync::atomic::Ordering;
+    if videos.is_empty() || FETCHING_DEFERRED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if app_handle.state::<crate::state::CurrentlyRecording>().get().is_some() {
+        FETCHING_DEFERRED.store(false, Ordering::SeqCst);
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut changed = Vec::new();
+        for video in videos {
+            if let Ok(MetadataFile::Metadata(_)) = action::get_recording_metadata(&video, true) {
+                if let Some(name) = video.file_name() {
+                    changed.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        FETCHING_DEFERRED.store(false, Ordering::SeqCst);
+        if !changed.is_empty() {
+            use crate::app::{AppEvent, EventManager};
+            if let Err(e) = app_handle.send_event(AppEvent::MetadataChanged { payload: changed }) {
+                log::warn!("failed to send event: {e}");
+            }
+        }
+    });
 }
 
 #[cfg_attr(test, specta::specta)]
@@ -203,11 +246,12 @@ pub fn rename_video(video_id: String, new_video_id: String, state: State<Setting
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn delete_video(video_id: String, state: State<SettingsWrapper>) -> bool {
-    let Some(recording) = video_path(&state.get_recordings_path(), &video_id) else {
+    let root = state.get_recordings_path();
+    let Some(recording) = video_path(&root, &video_id) else {
         return false;
     };
 
-    match action::delete_recording(recording) {
+    match crate::trash::move_to_trash(&root, &video_id, &recording) {
         Ok(_) => true,
         Err(e) => {
             log::error!("failed to delete video: {e}");
@@ -452,4 +496,98 @@ mod path_tests {
         assert_eq!(video_path(root, "clips/a/game.mp4"), None);
         assert_eq!(video_path(root, ""), None);
     }
+}
+
+#[tauri::command]
+pub fn get_recording_status() -> crate::status_overlay::RecordingStatus {
+    crate::status_overlay::status()
+}
+
+#[tauri::command]
+pub fn get_capture_targets() -> crate::manual::Targets {
+    crate::manual::targets()
+}
+
+#[tauri::command]
+pub fn overlay_release_focus() {
+    crate::status_overlay::restore_focus();
+}
+
+async fn stop_any(app_handle: &AppHandle) {
+    if crate::manual::is_active() {
+        let app = app_handle.clone();
+        _ = async_runtime::spawn_blocking(move || crate::manual::stop(&app)).await;
+        return;
+    }
+    crate::recorder::STOP_GAME_RECORDING.notify_waiters();
+    for _ in 0..40 {
+        if app_handle.state::<crate::state::CurrentlyRecording>().get().is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+#[tauri::command]
+pub async fn start_recording(target: Option<crate::manual::Target>, app_handle: AppHandle) -> Result<(), String> {
+    let target = target.unwrap_or_else(crate::manual::default_target);
+    async_runtime::spawn_blocking(move || crate::manual::start(&app_handle, target))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|_| ())
+        .map_err(|e| {
+            log::error!("failed to start manual recording: {e}");
+            match e.to_string().as_str() {
+                "already recording" => String::from("すでに録画中です"),
+                "League of Legends is not running" => String::from("LoLの試合画面が見つかりません"),
+                "window is closed or minimized" | "window is closed" => {
+                    String::from("ウィンドウが閉じているか最小化されています")
+                }
+                _ => String::from("録画を始められませんでした"),
+            }
+        })
+}
+
+#[tauri::command]
+pub async fn stop_recording(app_handle: AppHandle) {
+    stop_any(&app_handle).await;
+}
+
+#[tauri::command]
+pub async fn toggle_recording(app_handle: AppHandle) -> Result<crate::status_overlay::RecordingStatus, String> {
+    if crate::status_overlay::status().recording {
+        stop_any(&app_handle).await;
+    } else {
+        start_recording(None, app_handle).await?;
+    }
+    Ok(crate::status_overlay::status())
+}
+
+#[tauri::command]
+pub fn get_trash(settings: State<SettingsWrapper>) -> Vec<crate::trash::TrashItem> {
+    let root = settings.get_recordings_path();
+    crate::trash::purge_expired(&root, settings.trash_days());
+    crate::trash::list(&root, settings.trash_days())
+}
+
+#[tauri::command]
+pub fn restore_from_trash(id: String, settings: State<SettingsWrapper>) -> Result<String, String> {
+    crate::trash::restore(&settings.get_recordings_path(), &id).map_err(|e| {
+        log::error!("failed to restore {id}: {e}");
+        String::from("元に戻せませんでした")
+    })
+}
+
+#[tauri::command]
+pub fn delete_from_trash(id: String, settings: State<SettingsWrapper>) -> bool {
+    crate::trash::delete(&settings.get_recordings_path(), &id)
+        .map_err(|e| log::error!("failed to delete {id}: {e}"))
+        .is_ok()
+}
+
+#[tauri::command]
+pub fn empty_trash(settings: State<SettingsWrapper>) -> bool {
+    crate::trash::empty(&settings.get_recordings_path())
+        .map_err(|e| log::error!("failed to empty trash: {e}"))
+        .is_ok()
 }

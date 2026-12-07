@@ -35,9 +35,9 @@ pub struct Metadata {
 }
 
 pub struct ConfiguredRecorder {
-    recorder: Recorder,
-    output_filepath: PathBuf,
-    audio_tracks: Vec<String>,
+    pub recorder: Recorder,
+    pub output_filepath: PathBuf,
+    pub audio_tracks: Vec<String>,
 }
 
 impl Display for Metadata {
@@ -107,6 +107,9 @@ impl RecordingTask {
             }
         }
 
+        if let Some(stopped) = crate::manual::stop(&ctx.app_handle) {
+            log::info!("stopped manual recording {} because a game started", stopped.display());
+        }
         ctx.app_handle
             .state::<CurrentlyRecording>()
             .set(Some(output_filepath.clone()));
@@ -152,15 +155,8 @@ impl RecordingTask {
     }
 
     async fn setup_recorder(ctx: &GameCtx) -> Result<ConfiguredRecorder> {
-        let settings_state = ctx.app_handle.state::<SettingsWrapper>();
-
         let window_size = Self::get_window_size().await?;
-        let output_resolution = settings_state
-            .get_output_resolution()
-            .unwrap_or_else(|| StdResolution::closest_std_resolution(&window_size));
-
-        log::info!("Using resolution ({output_resolution:?}) for window ({window_size:?})");
-
+        let settings_state = ctx.app_handle.state::<SettingsWrapper>();
         let mut filename = settings_state.get_filename_format();
         if !filename.ends_with(".mp4") {
             filename.push_str(".mp4");
@@ -168,17 +164,43 @@ impl RecordingTask {
         let filename_path = settings_state
             .get_recordings_path()
             .join(format!("{}", chrono::Local::now().format(&filename)));
-
-        let mut settings = RecorderSettings::new(
+        let tracks = Self::audio_tracks(&settings_state, false);
+        Self::configure_recorder(
+            &ctx.app_handle,
             Window::new(WINDOW_TITLE, Some(WINDOW_CLASS.into()), Some(WINDOW_PROCESS.into())),
             window_size,
-            output_resolution,
-            &filename_path,
-        );
+            None,
+            tracks,
+            filename_path,
+        )
+    }
+
+    pub fn configure_recorder(
+        app_handle: &AppHandle,
+        window: Window,
+        window_size: Resolution,
+        monitor_id: Option<String>,
+        (tracks, audio_tracks): (Vec<AudioTrack>, Vec<String>),
+        filename_path: PathBuf,
+    ) -> Result<ConfiguredRecorder> {
+        let settings_state = app_handle.state::<SettingsWrapper>();
+        let output_resolution = settings_state
+            .get_output_resolution()
+            .unwrap_or_else(|| StdResolution::closest_std_resolution(&window_size));
+
+        log::info!("Using resolution ({output_resolution:?}) for window ({window_size:?})");
+
+        let mut settings = RecorderSettings::new(window, window_size, output_resolution, &filename_path);
         settings.set_framerate(settings_state.get_framerate());
         settings.set_rate_control(RateControl::CQP(settings_state.get_encoding_quality()));
-        settings.set_capture_method(settings_state.capture_method());
-        let (tracks, audio_tracks) = Self::audio_tracks(&settings_state);
+        settings.set_capture_method(if monitor_id.is_some() {
+            libobs_recorder::settings::CaptureMethod::Window
+        } else {
+            settings_state.capture_method()
+        });
+        if let Some(monitor_id) = monitor_id {
+            settings.set_monitor(monitor_id);
+        }
         if tracks.is_empty() {
             settings.set_audio_source(AudioSource::NONE);
         } else {
@@ -186,7 +208,7 @@ impl RecordingTask {
         }
 
         let mut recorder = Recorder::new_with_paths(
-            ctx.app_handle
+            app_handle
                 .path()
                 .resolve("libobs/extprocess_recorder.exe", BaseDirectory::Executable)
                 .ok(),
@@ -210,10 +232,13 @@ impl RecordingTask {
         })
     }
 
-    fn audio_tracks(settings: &SettingsWrapper) -> (Vec<AudioTrack>, Vec<String>) {
+    pub fn audio_tracks(settings: &SettingsWrapper, desktop: bool) -> (Vec<AudioTrack>, Vec<String>) {
         let mut tracks = Vec::new();
         let mut names = Vec::new();
-        if settings.record_game_audio() {
+        if desktop {
+            tracks.push(AudioTrack::Desktop);
+            names.push(String::from("PCの音"));
+        } else if settings.record_game_audio() {
             tracks.push(AudioTrack::Game);
             names.push(String::from("ゲーム"));
         }
@@ -221,9 +246,11 @@ impl RecordingTask {
             tracks.push(AudioTrack::Microphone);
             names.push(String::from("マイク"));
         }
-        for executable in settings.record_applications() {
-            names.push(application_name(&executable));
-            tracks.push(AudioTrack::Application(executable));
+        if !desktop {
+            for executable in settings.record_applications() {
+                names.push(application_name(&executable));
+                tracks.push(AudioTrack::Application(executable));
+            }
         }
         (tracks, names)
     }

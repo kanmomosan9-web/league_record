@@ -9,10 +9,13 @@ mod constants;
 mod elevation;
 mod filewatcher;
 mod generate_bindings;
+mod manual;
+mod names;
 mod postprocess;
 mod recorder;
 mod state;
 mod status_overlay;
+mod trash;
 mod util;
 
 fn main() {
@@ -66,7 +69,17 @@ fn main() {
             commands::is_recording,
             commands::check_black_video,
             commands::export_video,
-            commands::get_thumbnail
+            commands::get_thumbnail,
+            commands::get_recording_status,
+            commands::get_capture_targets,
+            commands::overlay_release_focus,
+            commands::start_recording,
+            commands::stop_recording,
+            commands::toggle_recording,
+            commands::get_trash,
+            commands::restore_from_trash,
+            commands::delete_from_trash,
+            commands::empty_trash
         ])
         .setup(|app| app.app_handle().setup().map_err(anyhow::Error::into))
         .build(tauri::generate_context!());

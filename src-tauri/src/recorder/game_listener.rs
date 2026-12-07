@@ -16,7 +16,6 @@ use super::highlight_task::HighlightTask;
 use super::metadata;
 use super::recording_task::{GameCtx, Metadata, RecordingTask};
 use crate::app::{action, AppEvent, EventManager};
-use crate::cancellable;
 use crate::recorder::MetadataFile;
 use crate::state::SettingsWrapper;
 
@@ -90,7 +89,16 @@ impl GameListener {
             Err(e) => log::info!("no initial event-data: {e}"),
         }
 
-        while let Some(event) = cancellable!(lcu_ws_client.next(), self.ctx.cancel_token, Option) {
+        loop {
+            let event = tokio::select! {
+                event = lcu_ws_client.next() => event,
+                () = self.ctx.cancel_token.cancelled() => None,
+                () = super::STOP_GAME_RECORDING.notified() => {
+                    self.stop_requested().await;
+                    continue;
+                }
+            };
+            let Some(event) = event else { break };
             if event.payload.event_type != EventType::Update {
                 continue;
             }
@@ -110,6 +118,38 @@ impl GameListener {
         }
 
         Ok(())
+    }
+
+    async fn stop_requested(&mut self) {
+        if let State::Recording(recording_task, highlight_task) = std::mem::take(&mut self.state) {
+            log::info!("stopping recording because the user asked to");
+            self.state = Self::finish_recording(recording_task, highlight_task).await;
+        }
+    }
+
+    async fn finish_recording(recording_task: RecordingTask, highlight_task: HighlightTask) -> State {
+        let highlight_data = highlight_task.stop().await;
+        match recording_task.stop().await {
+            Ok(metadata) => {
+                let mut metadata_filepath = metadata.output_filepath.clone();
+                metadata_filepath.set_extension("json");
+
+                if let Ok(MetadataFile::Deferred(mut deferred)) = action::get_recording_metadata(&metadata_filepath, false)
+                {
+                    deferred.highlights = highlight_data;
+                    if let Err(e) = action::save_recording_metadata(&metadata_filepath, &MetadataFile::Deferred(deferred))
+                    {
+                        log::warn!("failed to write highlight data to deferred metadata file: {e}");
+                    }
+                }
+
+                State::EndOfGame(metadata)
+            }
+            Err(e) => {
+                log::error!("stopped recording task: {e}");
+                State::Idle
+            }
+        }
     }
 
     async fn state_transition(&mut self, sub_resp: SubscriptionResponse) {
@@ -139,33 +179,7 @@ impl GameListener {
                     ..
                 }) => {
                     log::info!("stopping recording due to session event phase: {phase:?}");
-
-                    // make sure the task stops e.g. maybe IngameAPI didn't start => caught in waiting for game loop
-                    let highlight_data = highlight_task.stop().await;
-                    match recording_task.stop().await {
-                        Ok(metadata) => {
-                            let mut metadata_filepath = metadata.output_filepath.clone();
-                            metadata_filepath.set_extension("json");
-
-                            if let Ok(MetadataFile::Deferred(mut deferred)) =
-                                action::get_recording_metadata(&metadata_filepath, false)
-                            {
-                                deferred.highlights = highlight_data;
-                                if let Err(e) = action::save_recording_metadata(
-                                    &metadata_filepath,
-                                    &MetadataFile::Deferred(deferred),
-                                ) {
-                                    log::warn!("failed to write highlight data to deferred metadata file: {e}");
-                                }
-                            }
-
-                            State::EndOfGame(metadata)
-                        }
-                        Err(e) => {
-                            log::error!("stopped recording task: {e}");
-                            State::Idle
-                        }
-                    }
+                    Self::finish_recording(recording_task, highlight_task).await
                 }
                 _ => State::Recording(recording_task, highlight_task),
             },

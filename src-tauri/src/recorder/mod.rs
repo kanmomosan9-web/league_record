@@ -10,3 +10,8 @@ mod window;
 pub use data::*;
 pub use league_recorder::LeagueRecorder;
 pub use metadata::process_data;
+pub use recording_task::RecordingTask;
+#[cfg(target_os = "windows")]
+pub use window::{get_lol_window, get_window_size, WINDOW_CLASS, WINDOW_PROCESS, WINDOW_TITLE};
+
+pub static STOP_GAME_RECORDING: tokio::sync::Notify = tokio::sync::Notify::const_new();
