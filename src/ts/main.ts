@@ -2,14 +2,18 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 import { commands, type Recording } from "./bindings";
 import { byId } from "./dom";
-import { displayTitle, videoName } from "./game";
-import { Library } from "./library";
+import { displayTitle, KIND_TITLES, videoFolder, videoName } from "./game";
+import { Library, type Shelf } from "./library";
 import ListenerManager from "./listeners";
 import * as modal from "./modal";
 import { Player } from "./player";
 import { SettingsView } from "./settings";
 
-type View = "library" | "highlights" | "player" | "settings";
+type View = "library" | "highlights" | "clips" | "player" | "settings";
+
+const SHELF_OF: Partial<Record<View, Shelf>> = { library: "all", highlights: "highlight", clips: "clip" };
+
+let returnView: View = "library";
 
 let currentView: View = "library";
 
@@ -20,7 +24,9 @@ const library = new Library({
 });
 
 const player = new Player({
-    back: () => showView("library"),
+    back: () => showView(returnView),
+    open: (videoId) => void openPlayer(videoId),
+    reload: () => library.reload(),
     remove: (recording) => void removeRecording(recording),
     rename: (recording) => renameRecording(recording),
     favorite: toggleFavorite,
@@ -30,21 +36,27 @@ const settingsView = new SettingsView();
 
 function showView(view: View): void {
     if (currentView === "player" && view !== "player") player.release();
+    const shelf = SHELF_OF[view];
+    if (shelf !== undefined) returnView = view;
     currentView = view;
-    byId("view-library").hidden = view !== "library" && view !== "highlights";
+    byId("view-library").hidden = shelf === undefined;
     byId("view-player").hidden = view !== "player";
     byId("view-settings").hidden = view !== "settings";
     for (const item of document.querySelectorAll<HTMLButtonElement>(".nav-item")) {
         const target = item.dataset.view;
-        const active = target === view || (view === "player" && target === "library");
+        const active = target === view || (view === "player" && target === returnView);
         item.classList.toggle("active", active);
     }
-    if (view === "library" || view === "highlights") library.showHighlights(view === "highlights");
+    if (shelf !== undefined) library.showShelf(shelf);
     if (view === "settings") void settingsView.show();
 }
 
 async function openPlayer(videoId: string): Promise<void> {
-    const recording = library.find(videoId);
+    let recording = library.find(videoId);
+    if (!recording) {
+        await library.reload();
+        recording = library.find(videoId);
+    }
     if (!recording) return;
     showView("player");
     await player.open(recording);
@@ -61,14 +73,15 @@ async function removeRecording(recording: Recording): Promise<void> {
     const remove = async () => {
         if (player.current() === recording.videoId) {
             player.release();
-            showView("library");
+            showView(returnView);
         }
         const ok = await commands.deleteVideo(recording.videoId);
         if (!ok) modal.message("削除できませんでした", "ファイルが使用中の可能性があります。少し待ってからもう一度試してください。");
         await library.reload();
     };
     if (await commands.confirmDelete()) {
-        modal.confirmDelete(displayTitle(recording), true, async (dontAskAgain) => {
+        const title = recording.kind === "game" ? displayTitle(recording) : `${KIND_TITLES[recording.kind]} ${videoName(recording.videoId)}`;
+        modal.confirmDelete(title, true, async (dontAskAgain) => {
             if (dontAskAgain) await commands.disableConfirmDelete();
             await remove();
         });
@@ -78,12 +91,16 @@ async function removeRecording(recording: Recording): Promise<void> {
 }
 
 function renameRecording(recording: Recording): void {
-    const taken = library.all().map((item) => videoName(item.videoId));
+    const folder = videoFolder(recording.videoId);
+    const taken = library
+        .all()
+        .filter((item) => videoFolder(item.videoId) === folder)
+        .map((item) => videoName(item.videoId));
     modal.rename(videoName(recording.videoId), taken, async (name) => {
-        const newVideoId = `${name}.mp4`;
+        const newVideoId = `${folder}${name}.mp4`;
         const wasOpen = player.current() === recording.videoId;
         if (wasOpen) player.release();
-        const ok = await commands.renameVideo(recording.videoId, newVideoId);
+        const ok = await commands.renameVideo(recording.videoId, `${name}.mp4`);
         await library.reload();
         if (!ok) modal.message("名前を変更できませんでした", "同じ名前のファイルがあるか、ファイルが使用中です。");
         if (wasOpen) await openPlayer(ok ? newVideoId : recording.videoId);
@@ -133,7 +150,7 @@ async function main(): Promise<void> {
         const current = player.current();
         if (current && !library.find(current)) {
             player.release();
-            showView("library");
+            showView(returnView);
         }
     });
     listeners.listen_app("MetadataChanged", async ({ payload }) => {

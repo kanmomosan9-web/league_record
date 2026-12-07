@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { GameEvent, GameMetadata, MarkerFlags } from "./bindings";
 import { formatTime } from "./dom";
-import { kindEnabled, queueName, result, timeline, toggleKind, videoName } from "./game";
+import { kindEnabled, queueName, result, timeline, toggleKind, videoFolder, videoName } from "./game";
 
 const ME = 3;
 
@@ -134,6 +134,10 @@ describe("helpers", () => {
     test("video name drops the extension", () => {
         expect(videoName("2026-12-07_17-59.mp4")).toBe("2026-12-07_17-59");
         expect(videoName("noext")).toBe("noext");
+        expect(videoName("highlights/2026-12-07_17-59.mp4")).toBe("2026-12-07_17-59");
+        expect(videoName("clips/a_1m00s-1m20s.mp4")).toBe("a_1m00s-1m20s");
+        expect(videoFolder("clips/a.mp4")).toBe("clips/");
+        expect(videoFolder("a.mp4")).toBe("");
     });
 
     test("formatTime", () => {

@@ -16,7 +16,9 @@ use crate::state::{HighlightOptions, SettingsWrapper};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const TRACKS_FOLDER: &str = ".tracks";
-const HIGHLIGHTS_FOLDER: &str = "highlights";
+pub const HIGHLIGHTS_FOLDER: &str = "highlights";
+pub const CLIPS_FOLDER: &str = "clips";
+const KEYFRAME_INTERVAL_SECS: f64 = 2.0;
 
 static FFMPEG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -42,15 +44,10 @@ pub fn highlight_path(video: &Path) -> PathBuf {
 }
 
 pub fn rename_sidecars(video: &Path, new_video: &Path) {
-    let renames = [
-        (tracks_dir(video), tracks_dir(new_video)),
-        (highlight_path(video), highlight_path(new_video)),
-    ];
-    for (from, to) in renames {
-        if from.exists() {
-            if let Err(e) = fs::rename(&from, &to) {
-                log::warn!("failed to rename {}: {e}", from.display());
-            }
+    let from = tracks_dir(video);
+    if from.exists() {
+        if let Err(e) = fs::rename(&from, tracks_dir(new_video)) {
+            log::warn!("failed to rename {}: {e}", from.display());
         }
     }
 }
@@ -60,12 +57,6 @@ pub fn delete_sidecars(video: &Path) {
     if tracks.is_dir() {
         if let Err(e) = fs::remove_dir_all(&tracks) {
             log::warn!("failed to delete {}: {e}", tracks.display());
-        }
-    }
-    let highlight = highlight_path(video);
-    if highlight.is_file() {
-        if let Err(e) = fs::remove_file(&highlight) {
-            log::warn!("failed to delete {}: {e}", highlight.display());
         }
     }
 }
@@ -177,19 +168,145 @@ pub fn highlight_times(metadata: &GameMetadata, options: &HighlightOptions) -> V
     times
 }
 
-const KEYFRAME_INTERVAL_SECS: f64 = 2.0;
+fn keyframe_before(time: f64) -> f64 {
+    (time.max(0.0) / KEYFRAME_INTERVAL_SECS).floor() * KEYFRAME_INTERVAL_SECS
+}
 
 fn segments(times: &[f64], before: f64, after: f64) -> Vec<(f64, f64)> {
     let mut segments: Vec<(f64, f64)> = Vec::new();
     for time in times {
-        let start = (time - before).max(0.0);
+        let start = keyframe_before(time - before);
         let end = time + after;
         match segments.last_mut() {
-            Some(last) if start <= last.1 + KEYFRAME_INTERVAL_SECS => last.1 = last.1.max(end),
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
             _ => segments.push((start, end)),
         }
     }
     segments
+}
+
+fn remap(time: f64, segments: &[(f64, f64)]) -> Option<f64> {
+    let mut offset = 0.0;
+    for (start, end) in segments {
+        if time >= *start && time <= *end {
+            return Some(offset + time - start);
+        }
+        offset += end - start;
+    }
+    None
+}
+
+pub fn derived_metadata(metadata: &GameMetadata, segments: &[(f64, f64)]) -> GameMetadata {
+    let offset = metadata.ingame_time_rec_start_offset;
+    let mut derived = metadata.clone();
+    derived.favorite = false;
+    derived.ingame_time_rec_start_offset = 0.0;
+    derived.events = metadata
+        .events
+        .iter()
+        .filter_map(|game_event| {
+            let time = remap(game_event.timestamp as f64 / 1000.0 - offset, segments)?;
+            let mut game_event = game_event.clone();
+            game_event.timestamp = (time * 1000.0).round() as i64;
+            Some(game_event)
+        })
+        .collect();
+    derived.highlights = metadata
+        .highlights
+        .iter()
+        .filter_map(|ms| remap(ms / 1000.0 - offset, segments).map(|time| time * 1000.0))
+        .collect();
+    derived
+}
+
+fn save_derived_metadata(source: &Path, output: &Path, segments: &[(f64, f64)]) {
+    let metadata = match action::get_recording_metadata(source, false) {
+        Ok(MetadataFile::Metadata(metadata)) => MetadataFile::Metadata(derived_metadata(&metadata, segments)),
+        _ => MetadataFile::NoData(crate::recorder::NoData { favorite: false }),
+    };
+    if let Err(e) = action::save_recording_metadata(output, &metadata) {
+        log::error!("failed to save metadata for {}: {e}", output.display());
+    }
+}
+
+pub fn ensure_highlight_metadata(highlight: &Path, recordings: &Path) {
+    if highlight.with_extension("json").is_file() {
+        return;
+    }
+    let source = recordings.join(format!("{}.mp4", stem(highlight)));
+    if let Ok(MetadataFile::Metadata(metadata)) = action::get_recording_metadata(&source, false) {
+        let metadata = MetadataFile::Metadata(derived_metadata(&metadata, &[]));
+        if let Err(e) = action::save_recording_metadata(highlight, &metadata) {
+            log::warn!("failed to save highlight metadata: {e}");
+        }
+    }
+}
+
+fn unique_clip_path(video: &Path, start: f64, end: f64) -> PathBuf {
+    let label = |secs: f64| {
+        let secs = secs.max(0.0).round() as u64;
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    };
+    let folder = video
+        .parent()
+        .map(|parent| {
+            if parent.file_name().is_some_and(|name| name == HIGHLIGHTS_FOLDER || name == CLIPS_FOLDER) {
+                parent.with_file_name(CLIPS_FOLDER)
+            } else {
+                parent.join(CLIPS_FOLDER)
+            }
+        })
+        .unwrap_or_else(|| PathBuf::from(CLIPS_FOLDER));
+    let base = format!("{}_{}-{}", stem(video), label(start), label(end));
+    let mut candidate = folder.join(format!("{base}.mp4"));
+    let mut number = 2;
+    while candidate.exists() {
+        candidate = folder.join(format!("{base}_{number}.mp4"));
+        number += 1;
+    }
+    candidate
+}
+
+pub fn create_clip(app_handle: &AppHandle, video: &Path, start: f64, end: f64) -> Result<PathBuf> {
+    let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let output = unique_clip_path(video, start, end);
+    if let Some(folder) = output.parent() {
+        fs::create_dir_all(folder)?;
+    }
+
+    let mut command = ffmpeg(app_handle)?;
+    command
+        .args(["-ss", &format!("{start:.3}")])
+        .arg("-i")
+        .arg(video)
+        .args(["-t", &format!("{:.3}", end - start)])
+        .args(["-map", "0", "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", "20"])
+        .args(["-c:a", "copy", "-movflags", "+faststart"])
+        .arg(&output);
+    let segment = match run(command) {
+        Ok(()) => (start, end),
+        Err(e) => {
+            log::warn!("re-encoding clip failed, cutting at keyframes instead: {e}");
+            let start = keyframe_before(start);
+            let mut command = ffmpeg(app_handle)?;
+            command
+                .args(["-ss", &format!("{start:.3}")])
+                .arg("-i")
+                .arg(video)
+                .args(["-t", &format!("{:.3}", end - start)])
+                .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
+                .arg(&output);
+            if let Err(e) = run(command) {
+                _ = fs::remove_file(&output);
+                return Err(e);
+            }
+            (start, end)
+        }
+    };
+
+    save_derived_metadata(video, &output, &[segment]);
+    Ok(output)
 }
 
 pub fn create_highlight(
@@ -237,6 +354,7 @@ pub fn create_highlight(
 
     _ = fs::remove_dir_all(&parts_dir);
     result?;
+    save_derived_metadata(video, &output, &segments);
     Ok(Some(output))
 }
 
@@ -270,11 +388,11 @@ pub fn after_game(app_handle: &AppHandle, video: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::segments;
+    use super::{remap, segments};
 
     #[test]
-    fn merges_overlapping_and_keeps_separate() {
-        assert_eq!(segments(&[10.0, 14.0, 40.0], 5.0, 3.0), vec![(5.0, 17.0), (35.0, 43.0)]);
+    fn starts_on_keyframes_and_merges_overlaps() {
+        assert_eq!(segments(&[10.0, 14.0, 40.0], 5.0, 3.0), vec![(4.0, 17.0), (34.0, 43.0)]);
     }
 
     #[test]
@@ -284,7 +402,12 @@ mod tests {
 
     #[test]
     fn touching_segments_merge() {
-        assert_eq!(segments(&[10.0, 18.0], 5.0, 3.0), vec![(5.0, 21.0)]);
+        assert_eq!(segments(&[10.0, 18.0], 5.0, 3.0), vec![(4.0, 21.0)]);
+    }
+
+    #[test]
+    fn separate_segments_never_overlap() {
+        assert_eq!(segments(&[10.0, 19.5], 5.0, 3.0), vec![(4.0, 13.0), (14.0, 22.5)]);
     }
 
     #[test]
@@ -293,8 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn gaps_shorter_than_keyframe_interval_merge() {
-        assert_eq!(segments(&[10.0, 19.5], 5.0, 3.0), vec![(5.0, 22.5)]);
-        assert_eq!(segments(&[10.0, 20.5], 5.0, 3.0), vec![(5.0, 13.0), (15.5, 23.5)]);
+    fn remaps_times_into_joined_video() {
+        let joined = [(4.0, 13.0), (34.0, 43.0)];
+        assert_eq!(remap(10.0, &joined), Some(6.0));
+        assert_eq!(remap(40.0, &joined), Some(15.0));
+        assert_eq!(remap(20.0, &joined), None);
+        assert_eq!(remap(50.0, &joined), None);
     }
 }

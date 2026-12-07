@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs::metadata;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use tauri::{async_runtime, AppHandle, Manager, State};
@@ -34,16 +34,54 @@ pub fn get_recordings_path(settings: State<SettingsWrapper>) -> PathBuf {
     settings.get_recordings_path().to_path_buf()
 }
 
+fn video_path(root: &Path, video_id: &str) -> Option<PathBuf> {
+    let relative = Path::new(video_id);
+    let parts: Vec<_> = relative.components().collect();
+    let valid = match parts.as_slice() {
+        [Component::Normal(_)] => true,
+        [Component::Normal(folder), Component::Normal(_)] => {
+            *folder == postprocess::HIGHLIGHTS_FOLDER || *folder == postprocess::CLIPS_FOLDER
+        }
+        _ => false,
+    };
+    if !valid {
+        log::warn!("refused video id {video_id}");
+        return None;
+    }
+    Some(root.join(relative))
+}
+
+fn resolve(app_handle: &AppHandle, video_id: &str) -> Option<PathBuf> {
+    video_path(app_handle.state::<SettingsWrapper>().get_recordings_path(), video_id)
+}
+
+fn derived_videos(root: &Path, folder: &str) -> Vec<PathBuf> {
+    let Ok(read_dir) = root.join(folder).read_dir() else {
+        return vec![];
+    };
+    read_dir
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "mp4"))
+        .collect()
+}
+
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn get_recordings_size(app_handle: AppHandle) -> f32 {
+    let root = app_handle.state::<SettingsWrapper>().get_recordings_path().to_path_buf();
     let mut size = 0;
-    for file in app_handle.get_recordings() {
+    let files = app_handle
+        .get_recordings()
+        .into_iter()
+        .chain(derived_videos(&root, postprocess::HIGHLIGHTS_FOLDER))
+        .chain(derived_videos(&root, postprocess::CLIPS_FOLDER));
+    for file in files {
         if let Ok(metadata) = metadata(file) {
             size += metadata.len();
         }
     }
-    size as f32 / 1_000_000_000.0 // in Gigabyte
+    size as f32 / 1_000_000_000.0
 }
 
 #[cfg_attr(test, derive(specta::Type))]
@@ -54,6 +92,8 @@ pub struct Recording {
     metadata: Option<MetadataFile>,
     has_highlight: bool,
     recorded_at: u64,
+    kind: String,
+    source_video_id: Option<String>,
 }
 
 #[cfg_attr(test, specta::specta)]
@@ -76,6 +116,31 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
                 metadata,
                 has_highlight,
                 recorded_at,
+                kind: String::from("game"),
+                source_video_id: None,
+            });
+        }
+    }
+
+    let root = app_handle.state::<SettingsWrapper>().get_recordings_path().to_path_buf();
+    for (folder, kind) in [(postprocess::HIGHLIGHTS_FOLDER, "highlight"), (postprocess::CLIPS_FOLDER, "clip")] {
+        for path in derived_videos(&root, folder) {
+            let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if kind == "highlight" {
+                postprocess::ensure_highlight_metadata(&path, &root);
+            }
+            let source_video_id = (kind == "highlight")
+                .then(|| name.clone())
+                .filter(|source| root.join(source).is_file());
+            ret.push(Recording {
+                video_id: format!("{folder}/{name}"),
+                metadata: action::get_recording_metadata(&path, false).ok(),
+                has_highlight: false,
+                recorded_at: metadata_time_ms(&path),
+                kind: String::from(kind),
+                source_video_id,
             });
         }
     }
@@ -97,7 +162,9 @@ pub fn open_recordings_folder(state: State<SettingsWrapper>) {
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn rename_video(video_id: String, new_video_id: String, state: State<SettingsWrapper>) -> bool {
-    let recording = state.get_recordings_path().join(video_id);
+    let Some(recording) = video_path(state.get_recordings_path(), &video_id) else {
+        return false;
+    };
     action::rename_recording(recording, new_video_id).unwrap_or_else(|e| {
         log::error!("failed to rename video: {e}");
         false
@@ -107,7 +174,9 @@ pub fn rename_video(video_id: String, new_video_id: String, state: State<Setting
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn delete_video(video_id: String, state: State<SettingsWrapper>) -> bool {
-    let recording = state.get_recordings_path().join(video_id);
+    let Some(recording) = video_path(state.get_recordings_path(), &video_id) else {
+        return false;
+    };
 
     match action::delete_recording(recording) {
         Ok(_) => true,
@@ -121,14 +190,14 @@ pub fn delete_video(video_id: String, state: State<SettingsWrapper>) -> bool {
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn get_metadata(video_id: String, state: State<SettingsWrapper>) -> Option<MetadataFile> {
-    let path = state.get_recordings_path().join(video_id);
+    let path = video_path(state.get_recordings_path(), &video_id)?;
     action::get_recording_metadata(&path, true).ok()
 }
 
 #[cfg_attr(test, specta::specta)]
 #[tauri::command]
 pub fn toggle_favorite(video_id: String, state: State<SettingsWrapper>) -> Option<bool> {
-    let path = state.get_recordings_path().join(video_id);
+    let path = video_path(state.get_recordings_path(), &video_id)?;
 
     let mut metadata = action::get_recording_metadata(&path, true).ok()?;
     let favorite = !metadata.is_favorite();
@@ -183,7 +252,9 @@ pub struct AudioTrackFile {
 
 #[tauri::command]
 pub async fn get_audio_tracks(video_id: String, app_handle: AppHandle) -> Vec<AudioTrackFile> {
-    let video = app_handle.state::<SettingsWrapper>().get_recordings_path().join(video_id);
+    let Some(video) = resolve(&app_handle, &video_id) else {
+        return vec![];
+    };
     let Ok(metadata) = action::get_recording_metadata(&video, false) else {
         return vec![];
     };
@@ -218,13 +289,15 @@ pub async fn get_audio_tracks(video_id: String, app_handle: AppHandle) -> Vec<Au
 
 #[tauri::command]
 pub fn get_highlight(video_id: String, settings: State<SettingsWrapper>) -> Option<PathBuf> {
-    let path = postprocess::highlight_path(&settings.get_recordings_path().join(video_id));
+    let path = postprocess::highlight_path(&video_path(settings.get_recordings_path(), &video_id)?);
     path.is_file().then_some(path)
 }
 
 #[tauri::command]
 pub async fn create_highlight(video_id: String, app_handle: AppHandle) -> Result<Option<PathBuf>, String> {
-    let video = app_handle.state::<SettingsWrapper>().get_recordings_path().join(video_id);
+    let Some(video) = resolve(&app_handle, &video_id) else {
+        return Err(String::from("この動画からはハイライトを作れません"));
+    };
     let Ok(MetadataFile::Metadata(metadata)) = action::get_recording_metadata(&video, false) else {
         return Err(String::from("この試合のデータがまだありません"));
     };
@@ -241,7 +314,9 @@ pub async fn create_highlight(video_id: String, app_handle: AppHandle) -> Result
 
 #[tauri::command]
 pub async fn check_black_video(video_id: String, app_handle: AppHandle) -> bool {
-    let video = app_handle.state::<SettingsWrapper>().get_recordings_path().join(video_id);
+    let Some(video) = resolve(&app_handle, &video_id) else {
+        return false;
+    };
     async_runtime::spawn_blocking(move || postprocess::looks_black(&app_handle, &video).unwrap_or(false))
         .await
         .unwrap_or(false)
@@ -257,6 +332,7 @@ pub fn show_in_folder(path: PathBuf, settings: State<SettingsWrapper>) {
         log::warn!("refused to open path outside the recordings folder: {}", path.display());
         return;
     }
+    let path: PathBuf = path.components().collect();
     let result = if path.is_file() {
         Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
     } else {
@@ -264,5 +340,54 @@ pub fn show_in_folder(path: PathBuf, settings: State<SettingsWrapper>) {
     };
     if let Err(e) = result {
         log::error!("failed to open explorer: {e:?}");
+    }
+}
+
+#[tauri::command]
+pub async fn create_clip(video_id: String, start: f64, end: f64, app_handle: AppHandle) -> Result<String, String> {
+    let Some(video) = resolve(&app_handle, &video_id) else {
+        return Err(String::from("この動画は切り抜けません"));
+    };
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end - start < 0.5 {
+        return Err(String::from("開始と終了の位置を確かめてください"));
+    }
+
+    let output = async_runtime::spawn_blocking(move || postprocess::create_clip(&app_handle, &video, start, end))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            log::error!("failed to create clip: {e}");
+            String::from("クリップを作れませんでした")
+        })?;
+
+    let name = output
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| String::from("クリップを作れませんでした"))?;
+    Ok(format!("{}/{name}", postprocess::CLIPS_FOLDER))
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::path::Path;
+
+    use super::video_path;
+
+    #[test]
+    fn accepts_recordings_highlights_and_clips() {
+        let root = Path::new("videos");
+        assert_eq!(video_path(root, "game.mp4"), Some(root.join("game.mp4")));
+        assert_eq!(video_path(root, "highlights/game.mp4"), Some(root.join("highlights/game.mp4")));
+        assert_eq!(video_path(root, "clips/game.mp4"), Some(root.join("clips/game.mp4")));
+    }
+
+    #[test]
+    fn rejects_other_locations() {
+        let root = Path::new("videos");
+        assert_eq!(video_path(root, "../game.mp4"), None);
+        assert_eq!(video_path(root, "other/game.mp4"), None);
+        assert_eq!(video_path(root, "/game.mp4"), None);
+        assert_eq!(video_path(root, "clips/a/game.mp4"), None);
+        assert_eq!(video_path(root, ""), None);
     }
 }

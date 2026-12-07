@@ -553,26 +553,6 @@ button {
     gap: 12px;
 }
 
-.tabs {
-    display: flex;
-    gap: 8px;
-}
-
-.tab {
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    color: var(--text-2);
-}
-
-.tab.on {
-    border-color: var(--accent);
-    background: var(--accent-bg);
-    color: #ffffff;
-}
-
 .video-box {
     position: relative;
     aspect-ratio: 16 / 9;
@@ -981,4 +961,63 @@ select {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+}
+
+.chip-sep {
+    width: 1px;
+    height: 24px;
+    margin: 0 4px;
+    background: var(--border);
+}
+
+.kind-badge {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.kind-badge.highlight {
+    background: #3a2a0c;
+    color: #ffd27a;
+}
+
+.kind-badge.clip {
+    background: #2b1f45;
+    color: #d6c2ff;
+}
+
+.file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.clip-band {
+    position: absolute;
+    top: 8px;
+    height: 12px;
+    border-radius: 3px;
+    background: rgba(180, 140, 255, 0.35);
+    border: 1px solid #b48cff;
+    pointer-events: none;
+}
+
+.clip-panel {
+    flex-basis: 100%;
+}
+
+.clip-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.clip-range {
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
 }

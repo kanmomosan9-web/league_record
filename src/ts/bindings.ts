@@ -112,7 +112,11 @@ export type Recording = {
     metadata: MetadataFile | null;
     hasHighlight: boolean;
     recordedAt: number;
+    kind: VideoKind;
+    sourceVideoId: string | null;
 };
+
+export type VideoKind = "game" | "highlight" | "clip";
 
 export type StdResolution =
     | "1024x768p"
@@ -193,4 +197,5 @@ export const commands = {
     showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
     isRecording: () => invoke<boolean>("is_recording"),
     checkBlackVideo: (videoId: string) => invoke<boolean>("check_black_video", { videoId }),
+    createClip: (videoId: string, start: number, end: number) => invoke<string>("create_clip", { videoId, start, end }),
 };

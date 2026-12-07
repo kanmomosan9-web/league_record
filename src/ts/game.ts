@@ -1,4 +1,4 @@
-import type { GameEvent, GameMetadata, MarkerFlags, MetadataFile, Recording } from "./bindings";
+import type { GameEvent, GameMetadata, MarkerFlags, MetadataFile, Recording, VideoKind } from "./bindings";
 import { el } from "./dom";
 
 export type Kind = "kill" | "assist" | "death" | "objective" | "structure" | "mark";
@@ -145,10 +145,22 @@ export const RESULT_LABELS: Record<Exclude<Result, null>, string> = {
     remake: "リメイク",
 };
 
-export function videoName(videoId: string): string {
-    const dot = videoId.lastIndexOf(".");
-    return dot > 0 ? videoId.slice(0, dot) : videoId;
+export function videoFolder(videoId: string): string {
+    const slash = videoId.lastIndexOf("/");
+    return slash >= 0 ? videoId.slice(0, slash + 1) : "";
 }
+
+export function videoName(videoId: string): string {
+    const file = videoId.slice(videoFolder(videoId).length);
+    const dot = file.lastIndexOf(".");
+    return dot > 0 ? file.slice(0, dot) : file;
+}
+
+export const KIND_TITLES: Record<VideoKind, string> = {
+    game: "試合全体",
+    highlight: "ハイライト",
+    clip: "クリップ",
+};
 
 export function displayTitle(recording: Recording): string {
     return gameMetadata(recording.metadata)?.championName ?? videoName(recording.videoId);

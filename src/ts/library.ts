@@ -1,24 +1,40 @@
-import { commands, type Recording } from "./bindings";
+import { commands, type Recording, type VideoKind } from "./bindings";
 import { byId, clockLabel, dateLabel, el, icon, ICONS } from "./dom";
 import {
     championIcon,
     displayTitle,
     gameMetadata,
     isFavorite,
+    KIND_TITLES,
     queueName,
     result,
     RESULT_LABELS,
     timeline,
+    videoName,
 } from "./game";
 
-type Filter = "all" | "win" | "loss" | "ranked" | "highlight" | "favorite";
+type Filter = "all" | "win" | "loss" | "ranked" | "favorite";
+export type Shelf = "all" | VideoKind;
+
+const SHELVES: [Shelf, string][] = [
+    ["all", "すべて"],
+    ["game", "試合全体"],
+    ["highlight", "ハイライト"],
+    ["clip", "クリップ"],
+];
+
+const SHELF_TITLES: Record<Shelf, string> = {
+    all: "ライブラリ",
+    game: "試合全体",
+    highlight: "ハイライト",
+    clip: "クリップ",
+};
 
 const FILTERS: [Filter, string][] = [
     ["all", "すべて"],
     ["win", "勝利"],
     ["loss", "敗北"],
     ["ranked", "ランク"],
-    ["highlight", "ハイライトあり"],
     ["favorite", "お気に入り"],
 ];
 
@@ -31,6 +47,7 @@ export type LibraryHandlers = {
 export class Library {
     private recordings: Recording[] = [];
     private filter: Filter = "all";
+    private shelf: Shelf = "all";
     private champion: string | null = null;
     private search = "";
 
@@ -56,9 +73,9 @@ export class Library {
         this.render();
     }
 
-    public showHighlights(only: boolean): void {
-        this.filter = only ? "highlight" : "all";
-        byId("library-title").textContent = only ? "ハイライト" : "ライブラリ";
+    public showShelf(shelf: Shelf): void {
+        this.shelf = shelf;
+        byId("library-title").textContent = SHELF_TITLES[shelf];
         this.render();
     }
 
@@ -75,6 +92,7 @@ export class Library {
     private matches(recording: Recording): boolean {
         const metadata = gameMetadata(recording.metadata);
         const outcome = result(metadata);
+        if (this.shelf !== "all" && recording.kind !== this.shelf) return false;
         switch (this.filter) {
             case "win":
                 if (outcome !== "win") return false;
@@ -84,9 +102,6 @@ export class Library {
                 break;
             case "ranked":
                 if (!metadata?.queue.isRanked) return false;
-                break;
-            case "highlight":
-                if (!recording.hasHighlight) return false;
                 break;
             case "favorite":
                 if (!isFavorite(recording.metadata)) return false;
@@ -105,7 +120,7 @@ export class Library {
         this.renderChampions();
 
         const visible = this.recordings.filter((recording) => this.matches(recording));
-        byId("library-count").textContent = `${visible.length}試合`;
+        byId("library-count").textContent = `${visible.length}本`;
         byId("library-empty").hidden = this.recordings.length > 0;
 
         const groups = new Map<string, Recording[]>();
@@ -127,13 +142,32 @@ export class Library {
             ]),
         );
         if (sections.length === 0 && this.recordings.length > 0) {
-            sections.push(el("section", { class: "group" }, [el("p", { class: "muted", text: "条件に合う試合がありません" })]));
+            const empty =
+                this.shelf === "clip"
+                    ? "クリップはまだありません。動画を開いて、切り抜きたい場面の開始と終了を決めると作れます。"
+                    : this.shelf === "highlight"
+                      ? "ハイライトはまだありません。試合を開いて「ハイライトを作成」を押すと作れます。"
+                      : "条件に合う動画がありません";
+            sections.push(el("section", { class: "group" }, [el("p", { class: "muted", text: empty })]));
         }
         byId("groups").replaceChildren(...sections);
     }
 
     private renderFilters(): void {
+        const shelves = SHELVES.map(([shelf, label]) => {
+            const on = shelf === this.shelf;
+            const button = el("button", {
+                type: "button",
+                class: `chip shelf${on ? " on" : ""}`,
+                "aria-pressed": String(on),
+                text: label,
+            });
+            button.addEventListener("click", () => this.showShelf(shelf));
+            return button;
+        });
         byId("filters").replaceChildren(
+            ...shelves,
+            el("span", { class: "chip-sep", "aria-hidden": "true" }),
             ...FILTERS.map(([filter, label]) => {
                 const button = el("button", {
                     type: "button",
@@ -143,7 +177,6 @@ export class Library {
                 });
                 button.addEventListener("click", () => {
                     this.filter = filter;
-                    byId("library-title").textContent = filter === "highlight" ? "ハイライト" : "ライブラリ";
                     this.render();
                 });
                 return button;
@@ -155,7 +188,7 @@ export class Library {
         const counts = new Map<string, { count: number; recording: Recording }>();
         for (const recording of this.recordings) {
             const metadata = gameMetadata(recording.metadata);
-            if (!metadata) continue;
+            if (!metadata || recording.kind !== "game") continue;
             const entry = counts.get(metadata.championName);
             counts.set(metadata.championName, { count: (entry?.count ?? 0) + 1, recording });
         }
@@ -201,7 +234,11 @@ export class Library {
                 class: `pill ${outcome === "win" ? "win" : outcome === "loss" ? "loss" : "none"}`,
                 text: outcome ? RESULT_LABELS[outcome] : "データなし",
             }),
-            recording.hasHighlight ? el("span", { class: "hl-badge", text: "ハイライトあり" }) : null,
+            recording.kind === "game"
+                ? recording.hasHighlight
+                    ? el("span", { class: "hl-badge", text: "ハイライトあり" })
+                    : null
+                : el("span", { class: `kind-badge ${recording.kind}`, text: KIND_TITLES[recording.kind] }),
         ]);
 
         const body = el("div", { class: "card-body" }, [
@@ -209,6 +246,7 @@ export class Library {
                 el("strong", { text: displayTitle(recording) }),
                 el("span", { class: "muted small", text: metadata ? queueName(metadata) : "" }),
             ]),
+            recording.kind === "game" ? null : el("span", { class: "muted small file-name", text: videoName(recording.videoId) }),
             metadata
                 ? el("div", { class: "kda" }, [
                       el("strong", {

@@ -34,6 +34,16 @@
                         </svg>
                         ハイライト
                     </button>
+                    <button type="button" class="nav-item" data-view="clips">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <circle cx="6" cy="6" r="3"></circle>
+                            <circle cx="6" cy="18" r="3"></circle>
+                            <line x1="20" y1="4" x2="8.1" y2="15.9"></line>
+                            <line x1="14.5" y1="14.5" x2="20" y2="20"></line>
+                            <line x1="8.1" y1="8.1" x2="12" y2="12"></line>
+                        </svg>
+                        クリップ
+                    </button>
                     <button type="button" class="nav-item" data-view="settings">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <circle cx="12" cy="12" r="3"></circle>
@@ -97,10 +107,6 @@
 
                 <div class="player-layout">
                     <div class="player-main">
-                        <div id="source-tabs" class="tabs" hidden>
-                            <button type="button" class="tab" data-source="full">試合全体</button>
-                            <button type="button" class="tab" data-source="highlight">ハイライト</button>
-                        </div>
                         <div id="video-box" class="video-box">
                             <video id="video" preload="auto"></video>
                             <div id="video-error" class="video-error" hidden></div>
@@ -111,6 +117,7 @@
                         <div class="seek-wrap">
                             <div id="seek" class="seek">
                                 <div class="seek-track"></div>
+                                <div id="clip-band" class="clip-band" hidden></div>
                                 <div id="seek-fill" class="seek-fill"></div>
                                 <div id="markers"></div>
                                 <div id="seek-head" class="seek-head"></div>
@@ -133,6 +140,21 @@
                             </div>
                         </div>
                         <div class="panels">
+                            <div class="panel clip-panel">
+                                <span class="panel-title">クリップを作る（I キーで開始、O キーで終了）</span>
+                                <div class="clip-row">
+                                    <button type="button" id="clip-in" class="btn">開始をここに</button>
+                                    <button type="button" id="clip-out" class="btn">終了をここに</button>
+                                    <span id="clip-range" class="clip-range">開始と終了を決めてください</span>
+                                    <button type="button" id="clip-preview" class="link-btn" hidden>範囲を再生</button>
+                                    <button type="button" id="clip-clear" class="link-btn" hidden>やり直す</button>
+                                </div>
+                                <div class="clip-row">
+                                    <button type="button" id="clip-save" class="btn primary" disabled>クリップを保存</button>
+                                    <span id="clip-note" class="muted small"></span>
+                                    <button type="button" id="clip-open" class="link-btn" hidden>クリップを開く</button>
+                                </div>
+                            </div>
                             <div class="panel">
                                 <span class="panel-title">音声（押すとミュート）</span>
                                 <div id="tracks" class="chips"></div>
@@ -148,7 +170,7 @@
                     <aside class="side">
                         <div class="side-head">イベント</div>
                         <div id="events" class="events"></div>
-                        <div class="side-foot">
+                        <div id="hl-section" class="side-foot">
                             <div id="hl-text" class="muted small"></div>
                             <button type="button" id="hl-action" class="btn primary"></button>
                             <button type="button" id="hl-folder" class="link-btn" hidden>ハイライトをフォルダで表示</button>

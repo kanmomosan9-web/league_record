@@ -34,8 +34,8 @@ export function confirmDelete(name: string, askAgain: boolean, onConfirm: (dontA
         onConfirm(checkbox.checked);
     });
     const nodes: (HTMLElement | null)[] = [
-        el("h2", { text: "録画を削除しますか？" }),
-        el("p", { text: `「${name}」の動画と、ハイライト・音声トラックも一緒に削除します。元には戻せません。` }),
+        el("h2", { text: "動画を削除しますか？" }),
+        el("p", { text: `「${name}」を削除します。元には戻せません。ハイライトやクリップは別の動画なので、消さずに残ります。` }),
         askAgain ? el("label", { class: "check" }, [checkbox, "次からは確認しない"]) : null,
         el("div", { class: "modal-actions" }, [cancel, remove]),
     ];
