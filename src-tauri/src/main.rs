@@ -34,6 +34,7 @@ fn main() {
             app.open_window(AppWindow::Main)
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(status_overlay::plugin())
         .manage(WindowState::default())
         .manage(CurrentlyRecording::default())
         .manage(TrayState::default())

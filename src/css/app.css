@@ -591,6 +591,21 @@ button {
     border-radius: 0;
 }
 
+.video-error {
+    position: absolute;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    max-width: 80%;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: rgba(74, 31, 36, 0.95);
+    color: var(--loss);
+    font-size: 13px;
+    line-height: 1.6;
+    text-align: center;
+}
+
 .big-play {
     position: absolute;
     left: 50%;

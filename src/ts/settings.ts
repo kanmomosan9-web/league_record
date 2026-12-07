@@ -143,6 +143,19 @@ export class SettingsView {
         });
 
         return [
+            this.select(
+                "画面の取り込み方式",
+                [
+                    ["Window", "ウィンドウ（おすすめ）"],
+                    ["Game", "ゲームキャプチャ"],
+                ],
+                settings.captureMethod,
+                (value) => this.update((s) => (s.captureMethod = value as Settings["captureMethod"])),
+            ),
+            el("p", {
+                class: "muted small",
+                text: "録画が真っ黒になるときは「ウィンドウ」にしてください。LoLはボーダーレスかウィンドウモードで遊ぶ必要があります。",
+            }),
             this.select("解像度", RESOLUTIONS, settings.outputResolution ?? "", (value) =>
                 this.update((s) => (s.outputResolution = value === "" ? null : (value as StdResolution))),
             ),

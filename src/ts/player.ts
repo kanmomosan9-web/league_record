@@ -71,6 +71,8 @@ export class Player {
             this.updateTime();
         });
         video.addEventListener("ended", () => this.updatePlayButton());
+        video.addEventListener("error", () => this.showError(mediaErrorText(video.error)));
+        video.addEventListener("loadeddata", () => this.showError(null));
 
         byId("big-play").addEventListener("click", () => this.togglePlay());
         byId("play").addEventListener("click", () => this.togglePlay());
@@ -163,6 +165,7 @@ export class Player {
     }
 
     public release(): void {
+        this.showError(null);
         this.video.pause();
         for (const track of this.tracks) {
             track.audio.pause();
@@ -204,8 +207,20 @@ export class Player {
     }
 
     private togglePlay(): void {
-        if (this.video.paused) void this.video.play();
-        else this.video.pause();
+        if (this.video.paused) {
+            this.video.play().catch((error: unknown) => {
+                if (error instanceof DOMException && error.name === "AbortError") return;
+                this.showError(`再生できませんでした（${String(error)}）`);
+            });
+        } else {
+            this.video.pause();
+        }
+    }
+
+    private showError(message: string | null): void {
+        const box = byId("video-error");
+        box.hidden = message === null;
+        box.textContent = message ?? "";
     }
 
     private toggleFullscreen(): void {
@@ -537,5 +552,18 @@ export class Player {
         });
         button.append(icon(on ? ICONS.speaker : ICONS.muted), name);
         return button;
+    }
+}
+
+function mediaErrorText(error: MediaError | null): string {
+    switch (error?.code) {
+        case MediaError.MEDIA_ERR_NETWORK:
+            return "動画ファイルを読み込めませんでした";
+        case MediaError.MEDIA_ERR_DECODE:
+            return "動画ファイルが壊れているか、途中までしか保存されていません";
+        case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
+            return "この動画ファイルは開けませんでした（ファイルが見つからないか、形式に対応していません）";
+        default:
+            return "動画を再生できませんでした";
     }
 }

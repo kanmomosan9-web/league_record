@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+    <head>
+        <meta charset="UTF-8" />
+        <style>
+            html,
+            body {
+                margin: 0;
+                height: 100%;
+                background: transparent;
+                overflow: hidden;
+                font-family: "Yu Gothic UI", "Segoe UI", sans-serif;
+                user-select: none;
+            }
+            .pill {
+                box-sizing: border-box;
+                height: 100%;
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                padding: 0 18px;
+                border-radius: 12px;
+                background: rgba(15, 17, 21, 0.92);
+                border: 1px solid #3a404c;
+                color: #e7e9ee;
+                font-size: 19px;
+                font-weight: 700;
+                letter-spacing: 0.5px;
+                white-space: nowrap;
+            }
+            .dot {
+                flex: none;
+                width: 12px;
+                height: 12px;
+                border-radius: 3px;
+                background: #8b93a1;
+            }
+            .dot.rec {
+                border-radius: 50%;
+                background: #ff5a5f;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="pill"><span id="dot" class="dot"></span><span id="text"></span></div>
+        <script>
+            window.__setStatus = function (status) {
+                document.getElementById("text").textContent = status.text;
+                document.getElementById("dot").classList.toggle("rec", status.recording);
+            };
+            window.__setStatus(window.__STATUS__ || { text: "", recording: false });
+        </script>
+    </body>
+</html>

@@ -11,7 +11,7 @@
   "scripts": {
     "predev": "cd src-tauri && cargo test",
     "dev": "bun run --watch --port 1420 src/index.html",
-    "build": "rm -rf dist && bun run --bun oxlint && bun build --minify --target browser --outdir dist src/index.html",
+    "build": "rm -rf dist && bun run --bun oxlint && bun build --minify --target browser --outdir dist src/index.html src/overlay.html",
     "preview": "bun dist/index.html"
   },
   "dependencies": {

@@ -177,6 +177,7 @@ impl RecordingTask {
         );
         settings.set_framerate(settings_state.get_framerate());
         settings.set_rate_control(RateControl::CQP(settings_state.get_encoding_quality()));
+        settings.set_capture_method(settings_state.capture_method());
         let (tracks, audio_tracks) = Self::audio_tracks(&settings_state);
         if tracks.is_empty() {
             settings.set_audio_source(AudioSource::NONE);

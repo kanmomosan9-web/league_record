@@ -65,7 +65,8 @@ export class Library {
     private async renderStorage(size: number): Promise<void> {
         const settings = await commands.getSettings();
         const limit = settings.maxRecordingsSizeGb;
-        byId("storage-text").textContent = limit ? `${size.toFixed(1)} / ${limit} GB` : `${size.toFixed(1)} GB`;
+        const used = size < 1 ? `${Math.round(size * 1000)} MB` : `${size.toFixed(1)} GB`;
+        byId("storage-text").textContent = limit ? `${used} / ${limit} GB` : used;
         const bar = byId("storage-bar");
         bar.parentElement!.hidden = !limit;
         if (limit) bar.style.width = `${Math.min(100, (size / limit) * 100)}%`;

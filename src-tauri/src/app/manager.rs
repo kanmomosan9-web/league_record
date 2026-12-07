@@ -78,7 +78,7 @@ impl AppManager for AppHandle {
         self.sync_autostart();
 
         self.update_hightlight_hotkey();
-        crate::status_overlay::set_hotkey(settings.status_hotkey().as_deref());
+        crate::status_overlay::set_hotkey(self, settings.status_hotkey().as_deref());
 
         // start watching recordings folder for changes
         let recordings_path = settings.get_recordings_path();
@@ -170,12 +170,7 @@ impl AppManager for AppHandle {
     }
 
     fn update_hightlight_hotkey(&self) {
-        use tauri::{Emitter, EventTarget};
-
-        let app_handle = self.clone();
         let hotkey = self.state::<SettingsWrapper>().hightlight_hotkey();
-        crate::status_overlay::set_marker_hotkey(hotkey.as_deref(), move || {
-            let _ = app_handle.emit_to(EventTarget::App, "shortcut-event", "");
-        });
+        crate::status_overlay::set_marker_hotkey(self, hotkey.as_deref());
     }
 }

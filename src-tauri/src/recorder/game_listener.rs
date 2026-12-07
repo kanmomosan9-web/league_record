@@ -203,12 +203,18 @@ impl GameListener {
                         .await
                         {
                             Ok(mut game_metadata) => {
-                                if let Ok(MetadataFile::Deferred(deferred)) =
-                                    action::get_recording_metadata(&metadata_filepath, false)
-                                {
-                                    game_metadata.favorite = deferred.favorite;
-                                    game_metadata.highlights = deferred.highlights;
-                                    game_metadata.audio_tracks = deferred.audio_tracks;
+                                match action::get_recording_metadata(&metadata_filepath, false) {
+                                    Ok(MetadataFile::Deferred(deferred)) => {
+                                        game_metadata.favorite = deferred.favorite;
+                                        game_metadata.highlights = deferred.highlights;
+                                        game_metadata.audio_tracks = deferred.audio_tracks;
+                                    }
+                                    Ok(MetadataFile::Metadata(existing)) => {
+                                        game_metadata.favorite = existing.favorite;
+                                        game_metadata.highlights = existing.highlights;
+                                        game_metadata.audio_tracks = existing.audio_tracks;
+                                    }
+                                    _ => {}
                                 }
 
                                 let result = action::save_recording_metadata(

@@ -160,6 +160,7 @@ export type Settings = {
     recordGameAudio: boolean;
     recordMicrophone: boolean;
     recordApplications: string[];
+    captureMethod: "Game" | "Window";
     autoHighlight: boolean;
     highlightBeforeSecs: number;
     highlightAfterSecs: number;
