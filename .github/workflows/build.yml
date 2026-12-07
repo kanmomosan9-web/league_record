@@ -50,3 +50,7 @@ jobs:
           $date = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date), "Tokyo Standard Time").ToString("yyyy/MM/dd")
           $notes = "$date の最新版です。下の Assets にある LoLRecorder-setup.exe をダウンロードして実行してください。すでに入っている場合は上書きでインストールされ、録画と設定はそのまま残ります。"
           gh release create $tag LoLRecorder-setup.exe --target "${{ github.sha }}" --title "LoL Recorder ($date, build ${{ github.run_number }})" --notes $notes --latest
+          $old = gh release list --limit 100 --json tagName --jq ".[].tagName" | Where-Object { $_ -ne $tag }
+          foreach ($release in $old) {
+            gh release delete $release --cleanup-tag --yes
+          }
