@@ -22,11 +22,13 @@ fn main() {
     #[cfg(feature = "tokio-console")]
     console_subscriber::init();
 
+    std::panic::set_hook(Box::new(|info| write_crash_log(&info.to_string())));
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec![constants::MINIMIZED_ARG]),
         ))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             app.open_window(AppWindow::Main)
@@ -65,6 +67,22 @@ fn main() {
         Err(e) => {
             println!("error starting LoL Recorder: {e:?}");
             log::error!("error starting LoL Recorder: {e:?}");
+            write_crash_log(&format!("error starting LoL Recorder: {e:?}"));
         }
+    }
+}
+
+fn write_crash_log(message: &str) {
+    use std::io::Write;
+
+    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let folder = std::path::PathBuf::from(appdata).join("io.github.kanmomosan9.lolrecorder");
+    _ = std::fs::create_dir_all(&folder);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("crash.log"))
+    {
+        _ = writeln!(file, "[{}] {message}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
     }
 }

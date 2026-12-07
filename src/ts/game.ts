@@ -169,7 +169,7 @@ const ICON_BASE = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-gam
 
 export function championIcon(metadata: GameMetadata | null, fallback: string, sizeClass: string): HTMLElement {
     const name = metadata?.championName ?? fallback;
-    const holder = el("span", { class: `champ-icon ${sizeClass}`, text: name.slice(0, 1) });
+    const holder = el("span", { class: `champ-icon ${sizeClass}`, text: metadata ? name.slice(0, 1) : "?" });
     const id = metadata?.championId;
     if (id !== null && id !== undefined && id > 0) {
         const img = el("img", { src: `${ICON_BASE}/${id}.png`, alt: "" });

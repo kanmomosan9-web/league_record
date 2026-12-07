@@ -9,7 +9,7 @@ use tauri::{async_runtime, AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_log::{Target, TargetKind};
 
-use super::{RecordingManager, SystemTrayManager};
+use super::{AppWindow, RecordingManager, SystemTrayManager, WindowManager};
 use crate::constants::{APP_NAME, CURRENT_VERSION};
 use crate::state::{SettingsFile, SettingsWrapper};
 use crate::{filewatcher, recorder::LeagueRecorder};
@@ -94,6 +94,10 @@ impl AppManager for AppHandle {
             let app_handle = self.clone();
             move || app_handle.cleanup_recordings()
         });
+
+        if !std::env::args().any(|arg| arg == crate::constants::MINIMIZED_ARG) {
+            self.open_window(AppWindow::Main);
+        }
 
         Ok(())
     }
