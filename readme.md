@@ -6,6 +6,8 @@ League of Legends 専用の、軽い自動録画アプリです。
 
 [LeagueRecord](https://github.com/FFFFFFFXXXXXXX/league_record)（FX作、GPLv3）をもとに、画面・音声・ハイライト・録画操作まわりを作り直したものです。
 
+**[最新版をダウンロード](https://github.com/kanmomosan9-web/league_record/releases/latest/download/LoLRecorder-setup.exe)**
+
 ![Insights Capture と LoL Recorder の比較](docs/benchmark.png)
 
 ## 機能
@@ -77,9 +79,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Measure-Recorder.ps1 -
 
 ## インストール
 
-1. このリポジトリの「Actions」タブを開き、成功しているビルドを選ぶ
-2. 「Artifacts」の **LoL-Recorder-installer** をダウンロードして展開する
-3. `LoL Recorder_…_x64-setup.exe` を実行する
+**[最新版のインストーラーをダウンロード（LoLRecorder-setup.exe）](https://github.com/kanmomosan9-web/league_record/releases/latest/download/LoLRecorder-setup.exe)**
+
+1. 上のリンクを押すと、最新版の `LoLRecorder-setup.exe` がダウンロードされます
+2. ダウンロードした `LoLRecorder-setup.exe` を実行します
+3. すでに入っている場合は上書きでインストールされ、録画と設定はそのまま残ります
+
+これまでの版は [Releases](https://github.com/kanmomosan9-web/league_record/releases) から選べます。master ブランチを更新するたびに、新しい版が自動でここに追加されます。
 
 自分で起動すると画面が開きます。PC の起動時に自動で起動するように設定した場合は、タスクトレイに入った状態で起動します。
 
@@ -146,7 +152,7 @@ LoLの公式API（PC内）──試合の開始・終了、試合後のイベン
 
 ## 開発
 
-ビルドは GitHub Actions で行います。push すると自動でインストーラーが作られます（`.github/workflows/build.yml`）。
+ビルドは GitHub Actions で行います。push すると自動でインストーラーが作られ、master への push のときは Releases にも公開されます（`.github/workflows/build.yml`）。
 
 手元でビルドする場合は、Rust（nightly）、Bun、Visual Studio Build Tools が必要です。
 
