@@ -20,14 +20,17 @@ import {
     toggleKind,
     videoName,
 } from "./game";
+import { clampRange, groupEvents, pickTickStep, ZOOM_SPANS } from "./timeline";
 
 const EVENT_LEAD = 2;
 const SYNC_TOLERANCE = 0.25;
 const KINDS: Kind[] = ["kill", "assist", "death", "objective", "structure"];
 const MIN_CLIP = 0.5;
 const DEFAULT_CLIP = 15;
+const MARKER_GAP_PX = 30;
 
 type Track = { name: string; audio: HTMLAudioElement; on: boolean };
+type Drag = { mode: "start" | "end" | "move" | "seek"; offset: number };
 
 export type PlayerHandlers = {
     back: () => void;
@@ -38,22 +41,54 @@ export type PlayerHandlers = {
     favorite: (videoId: string) => Promise<void>;
 };
 
+class Scrubber {
+    private target: number | null = null;
+
+    constructor(private readonly video: HTMLVideoElement) {
+        video.addEventListener("seeked", () => {
+            if (this.target === null) return;
+            const target = this.target;
+            this.target = null;
+            if (Math.abs(video.currentTime - target) > 0.05) video.currentTime = target;
+        });
+    }
+
+    public seek(time: number): void {
+        if (this.video.seeking) {
+            this.target = time;
+            return;
+        }
+        this.target = null;
+        this.video.currentTime = time;
+    }
+}
+
 export class Player {
     private readonly video = byId<HTMLVideoElement>("video");
+    private readonly preview = byId<HTMLVideoElement>("preview");
+    private readonly mainScrub = new Scrubber(this.video);
+    private readonly previewScrub = new Scrubber(this.preview);
     private recording: Recording | null = null;
     private metadata: GameMetadata | null = null;
     private events: TimelineEvent[] = [];
     private flags: MarkerFlags | null = null;
     private tracks: Track[] = [];
     private videoAudioOn = true;
-    private highlightId: string | null = null;
     private busy = false;
     private loadToken = 0;
-    private clipStart: number | null = null;
-    private clipEnd: number | null = null;
+    private scrubbing = false;
+    private resumeAfterScrub = false;
+    private clipOpen = false;
+    private clipStart = 0;
+    private clipEnd = 0;
+    private viewStart = 0;
+    private viewSpan = 60;
+    private drag: Drag | null = null;
     private clipBusy = false;
     private previewing = false;
     private savedClip: string | null = null;
+    private exported: string | null = null;
+    private popHideTimer = 0;
 
     constructor(private readonly handlers: PlayerHandlers) {
         const video = this.video;
@@ -73,15 +108,15 @@ export class Player {
         video.addEventListener("timeupdate", () => {
             this.syncTracks(false);
             this.updateTime();
-            if (this.previewing && this.clipEnd !== null && video.currentTime >= this.clipEnd) {
+            if (this.previewing && video.currentTime >= this.clipEnd) {
                 this.previewing = false;
                 video.pause();
             }
         });
         video.addEventListener("loadedmetadata", () => {
             this.renderMarkers();
-            this.renderClip();
             this.updateTime();
+            if (this.clipOpen) this.renderClip();
         });
         video.addEventListener("ended", () => this.updatePlayButton());
         video.addEventListener("error", () => this.showError(mediaErrorText(video.error)));
@@ -101,13 +136,8 @@ export class Player {
             for (const track of this.tracks) track.audio.volume = volume;
         });
 
-        const seek = byId("seek");
-        seek.addEventListener("click", (event) => {
-            if ((event.target as HTMLElement).classList.contains("marker")) return;
-            const rect = seek.getBoundingClientRect();
-            const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-            if (Number.isFinite(video.duration)) video.currentTime = ratio * video.duration;
-        });
+        this.setupSeekbar();
+        this.setupClipEditor();
 
         byId("p-fav").addEventListener("click", async () => {
             if (!this.recording) return;
@@ -115,25 +145,17 @@ export class Player {
         });
         byId("p-delete").addEventListener("click", () => this.recording && this.handlers.remove(this.recording));
         byId("p-rename").addEventListener("click", () => this.recording && this.handlers.rename(this.recording));
-        byId("p-folder").addEventListener("click", async () => {
-            if (!this.recording) return;
-            const folder = await commands.getRecordingsPath();
-            void commands.showInFolder(await join(folder, this.recording.videoId));
+        byId("p-folder").addEventListener("click", () => {
+            if (this.recording) void this.showInFolder(this.recording.videoId);
         });
         byId("hl-action").addEventListener("click", () => void this.highlightAction());
-        byId("hl-folder").addEventListener("click", async () => {
-            if (!this.highlightId) return;
-            const folder = await commands.getRecordingsPath();
-            void commands.showInFolder(await join(folder, ...this.highlightId.split("/")));
+        byId("hl-folder").addEventListener("click", () => {
+            const id = this.recording?.highlightVideoId;
+            if (id) void this.showInFolder(id);
         });
-
-        byId("clip-in").addEventListener("click", () => this.setClipStart());
-        byId("clip-out").addEventListener("click", () => this.setClipEnd());
-        byId("clip-preview").addEventListener("click", () => this.previewClip());
-        byId("clip-clear").addEventListener("click", () => this.clearClip());
-        byId("clip-save").addEventListener("click", () => void this.saveClip());
-        byId("clip-open").addEventListener("click", () => {
-            if (this.savedClip) this.handlers.open(this.savedClip);
+        byId("export-audio").addEventListener("click", () => void this.exportAudio());
+        byId("export-open").addEventListener("click", () => {
+            if (this.exported) this.handlers.open(this.exported);
         });
     }
 
@@ -148,14 +170,14 @@ export class Player {
         this.metadata = gameMetadata(recording.metadata);
         this.events = this.metadata ? timeline(this.metadata) : [];
         this.flags = await commands.getMarkerFlags();
-        this.highlightId = recording.kind === "game" && recording.hasHighlight ? highlightIdOf(recording.videoId) : null;
         this.renderHeader();
         this.renderKinds();
         this.renderEvents();
 
-        const folder = await commands.getRecordingsPath();
+        const url = await this.fileUrl(recording.videoId);
         if (token !== this.loadToken) return;
-        this.video.src = convertFileSrc(await join(folder, ...recording.videoId.split("/")));
+        this.video.src = url;
+        this.preview.src = url;
         this.video.muted = false;
         this.video.playbackRate = Number(byId<HTMLSelectElement>("rate").value);
         this.updatePlayButton();
@@ -165,23 +187,13 @@ export class Player {
         await this.loadTracks(token);
     }
 
-    private async checkBlack(videoId: string, token: number): Promise<void> {
-        const black = await commands.checkBlackVideo(videoId);
-        if (!black || token !== this.loadToken) return;
-        this.showError(
-            "この録画は映像が真っ黒です。設定の「画面の取り込み方式」を「ウィンドウ」にして、LoLをボーダーレスかウィンドウモードで遊ぶと映るようになります。",
-        );
-    }
-
     public async refresh(recording: Recording): Promise<void> {
         if (this.recording?.videoId !== recording.videoId) return;
         this.recording = recording;
         this.metadata = gameMetadata(recording.metadata);
         this.events = this.metadata ? timeline(this.metadata) : [];
-        if (recording.kind === "game" && recording.hasHighlight) this.highlightId = highlightIdOf(recording.videoId);
         this.renderHeader();
         this.renderEvents();
-        this.renderMarkers();
         this.renderHighlightPanel();
         if (this.tracks.length === 0) await this.loadTracks(this.loadToken);
     }
@@ -189,7 +201,6 @@ export class Player {
     public setFlags(flags: MarkerFlags): void {
         this.flags = flags;
         this.renderKinds();
-        this.renderMarkers();
         this.renderEvents();
     }
 
@@ -202,17 +213,20 @@ export class Player {
             track.audio.load();
         }
         this.tracks = [];
-        this.video.removeAttribute("src");
-        this.video.load();
+        for (const media of [this.video, this.preview]) {
+            media.removeAttribute("src");
+            media.load();
+        }
         this.recording = null;
-        this.highlightId = null;
-        this.clipStart = null;
-        this.clipEnd = null;
         this.previewing = false;
         this.savedClip = null;
+        this.exported = null;
+        this.closeClip();
+        this.hidePop();
         byId("clip-note").textContent = "";
         byId("clip-open").hidden = true;
-        this.renderClip();
+        byId("export-note").textContent = "";
+        byId("export-open").hidden = true;
         byId("markers").replaceChildren();
     }
 
@@ -234,21 +248,54 @@ export class Player {
             case "F":
                 this.toggleFullscreen();
                 return true;
+            case "c":
+            case "C":
+                this.toggleClip();
+                return true;
             case "i":
             case "I":
-                this.setClipStart();
+                if (!this.clipOpen) return false;
+                this.setClip(video.currentTime, Math.max(this.clipEnd, video.currentTime + MIN_CLIP));
                 return true;
             case "o":
             case "O":
-                this.setClipEnd();
+                if (!this.clipOpen) return false;
+                this.setClip(Math.min(this.clipStart, video.currentTime - MIN_CLIP), video.currentTime);
                 return true;
             case "Escape":
                 if (document.fullscreenElement) return false;
+                if (this.clipOpen) {
+                    this.closeClip();
+                    return true;
+                }
                 this.handlers.back();
                 return true;
             default:
                 return false;
         }
+    }
+
+    private async fileUrl(videoId: string): Promise<string> {
+        const folder = await commands.getRecordingsPath();
+        return convertFileSrc(await join(folder, ...videoId.split("/")));
+    }
+
+    private async showInFolder(videoId: string): Promise<void> {
+        const folder = await commands.getRecordingsPath();
+        void commands.showInFolder(await join(folder, ...videoId.split("/")));
+    }
+
+    private async checkBlack(videoId: string, token: number): Promise<void> {
+        const black = await commands.checkBlackVideo(videoId);
+        if (!black || token !== this.loadToken) return;
+        this.showError(
+            "この録画は映像が真っ黒です。設定の「画面の取り込み方式」を「ウィンドウ」にして、LoLをボーダーレスかウィンドウモードで遊ぶと映るようになります。",
+        );
+    }
+
+    private duration(): number {
+        const duration = this.video.duration;
+        return Number.isFinite(duration) && duration > 0 ? duration : 0;
     }
 
     private togglePlay(): void {
@@ -283,11 +330,13 @@ export class Player {
     }
 
     private updateTime(): void {
-        const { currentTime, duration } = this.video;
+        const { currentTime } = this.video;
+        const duration = this.duration();
         byId("time").textContent = `${formatTime(currentTime)} / ${formatTime(duration)}`;
-        const percent = Number.isFinite(duration) && duration > 0 ? (currentTime / duration) * 100 : 0;
+        const percent = duration > 0 ? (currentTime / duration) * 100 : 0;
         byId("seek-fill").style.width = `${percent}%`;
         byId("seek-head").style.left = `${percent}%`;
+        if (this.clipOpen) this.renderPlayhead();
 
         let currentIndex = -1;
         for (const [index, event] of this.visibleEvents().entries()) {
@@ -296,6 +345,84 @@ export class Player {
         for (const [index, row] of [...byId("events").children].entries()) {
             row.classList.toggle("current", index === currentIndex);
         }
+    }
+
+    private setupSeekbar(): void {
+        const seek = byId("seek");
+        const timeAt = (clientX: number) => {
+            const rect = seek.getBoundingClientRect();
+            return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) * this.duration();
+        };
+
+        seek.addEventListener("pointerdown", (event) => {
+            if (this.duration() === 0) return;
+            seek.setPointerCapture(event.pointerId);
+            this.scrubbing = true;
+            this.resumeAfterScrub = !this.video.paused;
+            this.previewing = false;
+            this.video.pause();
+            this.mainScrub.seek(timeAt(event.clientX));
+        });
+        seek.addEventListener("pointermove", (event) => {
+            const time = timeAt(event.clientX);
+            if (this.scrubbing) {
+                this.mainScrub.seek(time);
+                this.showPop(event.clientX, time, []);
+                return;
+            }
+            this.showPop(event.clientX, time, []);
+        });
+        const finish = () => {
+            if (!this.scrubbing) return;
+            this.scrubbing = false;
+            if (this.resumeAfterScrub) void this.video.play();
+        };
+        seek.addEventListener("pointerup", finish);
+        seek.addEventListener("pointercancel", finish);
+        seek.addEventListener("pointerleave", () => {
+            if (!this.scrubbing) this.schedulePopHide();
+        });
+        byId("hover-pop").addEventListener("pointerenter", () => window.clearTimeout(this.popHideTimer));
+        byId("hover-pop").addEventListener("pointerleave", () => this.schedulePopHide());
+    }
+
+    private showPop(clientX: number, time: number, events: TimelineEvent[]): void {
+        if (this.duration() === 0) return;
+        window.clearTimeout(this.popHideTimer);
+        const pop = byId("hover-pop");
+        const wrap = byId("seek-wrap").getBoundingClientRect();
+        this.previewScrub.seek(time);
+        byId("pop-time").textContent = formatTime(time);
+
+        const list = byId("pop-list");
+        list.hidden = events.length === 0;
+        list.replaceChildren(
+            ...events.map((event) => {
+                const row = el("button", { type: "button", class: "pop-row" }, [
+                    eventBadge(event.kind, 18),
+                    el("span", { class: "pop-label", text: event.label }),
+                    el("span", { class: "muted small", text: formatTime(event.time) }),
+                ]);
+                row.addEventListener("click", () => this.seekEvent(event));
+                row.addEventListener("pointerenter", () => this.previewScrub.seek(event.time));
+                return row;
+            }),
+        );
+
+        pop.hidden = false;
+        const width = pop.offsetWidth;
+        const left = Math.min(Math.max(clientX - wrap.left - width / 2, 0), wrap.width - width);
+        pop.style.left = `${left}px`;
+    }
+
+    private schedulePopHide(): void {
+        window.clearTimeout(this.popHideTimer);
+        this.popHideTimer = window.setTimeout(() => this.hidePop(), 180);
+    }
+
+    private hidePop(): void {
+        window.clearTimeout(this.popHideTimer);
+        byId("hover-pop").hidden = true;
     }
 
     private visibleEvents(): TimelineEvent[] {
@@ -324,7 +451,7 @@ export class Player {
         byId("p-icon").replaceChildren(championIcon(metadata, displayTitle(recording), "size-40"));
         const outcome = result(metadata);
         const name = byId("p-name");
-        name.replaceChildren(displayTitle(recording));
+        name.replaceChildren(videoName(recording.videoId));
         if (outcome) {
             name.append(
                 "　",
@@ -332,10 +459,14 @@ export class Player {
             );
         }
         const parts = metadata
-            ? [queueName(metadata), `${metadata.stats.kills} / ${metadata.stats.deaths} / ${metadata.stats.assists}`]
-            : ["試合データなし"];
+            ? [
+                  KIND_TITLES[recording.kind],
+                  metadata.championName,
+                  queueName(metadata),
+                  `${metadata.stats.kills} / ${metadata.stats.deaths} / ${metadata.stats.assists}`,
+              ]
+            : [KIND_TITLES[recording.kind], "試合データなし"];
         parts.push(`${dateLabel(recording.recordedAt)} ${clockLabel(recording.recordedAt)}`);
-        if (recording.kind !== "game") parts.unshift(KIND_TITLES[recording.kind]);
         byId("p-sub").textContent = parts.join(" · ");
         byId("p-fav").textContent = isFavorite(recording.metadata) ? "★ お気に入り" : "☆ お気に入り";
     }
@@ -350,7 +481,7 @@ export class Player {
                 const button = el(
                     "button",
                     { type: "button", class: `chip${on ? "" : " off"}`, "aria-pressed": String(on) },
-                    [el("span", { class: `kind-dot k-${kind}${kind === "death" ? " square" : ""}` }), KIND_LABELS[kind]],
+                    [eventBadge(kind, 20), KIND_LABELS[kind]],
                 );
                 button.addEventListener("click", async () => {
                     if (!this.flags) return;
@@ -365,26 +496,35 @@ export class Player {
 
     private renderMarkers(): void {
         const container = byId("markers");
-        const duration = this.video.duration;
-        if (!Number.isFinite(duration) || duration <= 0) {
+        const duration = this.duration();
+        const width = container.clientWidth;
+        if (duration === 0 || width === 0) {
             container.replaceChildren();
             return;
         }
+        const groups = groupEvents(
+            this.visibleEvents().filter((event) => event.time <= duration),
+            duration,
+            width,
+            MARKER_GAP_PX,
+        );
         container.replaceChildren(
-            ...this.visibleEvents()
-                .filter((event) => event.time <= duration)
-                .map((event) => {
-                    const label = `${formatTime(event.time)} ${event.label}`;
-                    const marker = el("button", {
-                        type: "button",
-                        class: `marker k-${event.kind}${event.kind === "death" ? " square" : ""}`,
-                        "aria-label": label,
-                        title: label,
-                    });
-                    marker.style.left = `${(event.time / duration) * 100}%`;
-                    marker.addEventListener("click", () => this.seekEvent(event));
-                    return marker;
-                }),
+            ...groups.map((group) => {
+                const first = group[0]!;
+                const label = group.map((event) => `${formatTime(event.time)} ${event.label}`).join("、");
+                const marker = el("button", { type: "button", class: `marker k-${first.kind}`, "aria-label": label }, [
+                    eventGlyph(first.kind),
+                    group.length > 1 ? el("span", { class: "marker-count", text: String(group.length) }) : null,
+                ]);
+                marker.style.left = `${(first.time / duration) * 100}%`;
+                marker.addEventListener("click", () => this.seekEvent(first));
+                marker.addEventListener("pointerenter", () => {
+                    const rect = marker.getBoundingClientRect();
+                    this.showPop(rect.left + rect.width / 2, first.time, group);
+                });
+                marker.addEventListener("pointerleave", () => this.schedulePopHide());
+                return marker;
+            }),
         );
     }
 
@@ -403,7 +543,7 @@ export class Player {
                 ...events.map((event) => {
                     const row = el("button", { type: "button", class: "event" }, [
                         el("span", { class: "at", text: formatTime(event.time) }),
-                        el("span", { class: `kind-dot k-${event.kind}${event.kind === "death" ? " square" : ""}` }),
+                        eventBadge(event.kind, 22),
                         el("span", { text: event.label }),
                     ]);
                     row.addEventListener("click", () => this.seekEvent(event));
@@ -428,19 +568,20 @@ export class Player {
             text.textContent = "キルやアシストの場面をつなげたハイライト動画です";
             action.hidden = recording.sourceVideoId === null;
             action.disabled = false;
-            action.textContent = "試合全体を開く";
+            action.textContent = "フル録画を開く";
             return;
         }
 
+        const highlight = recording.highlightVideoId;
         action.hidden = false;
-        folderButton.hidden = this.highlightId === null;
-        action.disabled = this.busy || (this.highlightId === null && !this.metadata);
+        folderButton.hidden = highlight === null;
+        action.disabled = this.busy || (highlight === null && !this.metadata);
         if (this.busy) {
             text.textContent = "ハイライトを作っています…（数秒〜1分ほど）";
             action.textContent = "作成中…";
             return;
         }
-        if (this.highlightId) {
+        if (highlight) {
             text.textContent = "この試合のハイライト動画があります（ライブラリの「ハイライト」にも並んでいます）";
             action.textContent = "ハイライトを開く";
             return;
@@ -462,8 +603,8 @@ export class Player {
             if (recording.sourceVideoId) this.handlers.open(recording.sourceVideoId);
             return;
         }
-        if (this.highlightId) {
-            this.handlers.open(this.highlightId);
+        if (recording.highlightVideoId) {
+            this.handlers.open(recording.highlightVideoId);
             return;
         }
         this.busy = true;
@@ -472,7 +613,6 @@ export class Player {
         try {
             const path = await commands.createHighlight(recording.videoId);
             if (path === null) message = "ハイライトに入れる場面が見つかりませんでした";
-            else if (this.recording?.videoId === recording.videoId) this.highlightId = highlightIdOf(recording.videoId);
         } catch (error) {
             message = String(error);
         } finally {
@@ -484,70 +624,236 @@ export class Player {
         if (message) byId("hl-text").textContent = message;
     }
 
-    private setClipStart(): void {
-        if (!this.recording) return;
-        const now = this.video.currentTime;
-        this.clipStart = now;
-        if (this.clipEnd !== null && this.clipEnd - now < MIN_CLIP) this.clipEnd = null;
+    private mutedTracks(): number[] {
+        return this.tracks.flatMap((track, index) => (track.on ? [] : [index + 1]));
+    }
+
+    private mutedNames(): string[] {
+        return this.tracks.filter((track) => !track.on).map((track) => track.name);
+    }
+
+    private async exportAudio(): Promise<void> {
+        const recording = this.recording;
+        const muted = this.mutedTracks();
+        if (!recording || muted.length === 0 || this.clipBusy) return;
+        const note = byId("export-note");
+        const button = byId<HTMLButtonElement>("export-audio");
+        button.disabled = true;
+        byId("export-open").hidden = true;
+        note.textContent = `${this.mutedNames().join("・")}の音を消した動画を作っています…（1分ほどかかることがあります）`;
+        try {
+            const id = await commands.exportVideo(recording.videoId, null, null, muted);
+            if (this.recording?.videoId !== recording.videoId) return;
+            this.exported = id;
+            note.textContent = `保存しました（${videoName(id)}）。ライブラリの「クリップ」に並んでいます`;
+            byId("export-open").hidden = false;
+        } catch (error) {
+            note.textContent = String(error);
+        } finally {
+            button.disabled = false;
+        }
+        await this.handlers.reload();
+    }
+
+    private toggleClip(): void {
+        if (this.clipOpen) this.closeClip();
+        else this.openClip();
+    }
+
+    private openClip(): void {
+        const duration = this.duration();
+        if (!this.recording || duration === 0) return;
+        this.clipOpen = true;
         this.savedClip = null;
+        byId("clip-note").textContent = "";
+        byId("clip-open").hidden = true;
+        const now = this.video.currentTime;
+        const [start, end] = clampRange(now, now + DEFAULT_CLIP, duration, MIN_CLIP);
+        this.clipStart = start;
+        this.clipEnd = end;
+        this.viewSpan = ZOOM_SPANS.find((span) => span >= (end - start) * 4) ?? duration;
+        this.centerView();
+        byId("clip-editor").hidden = false;
+        byId("clip-toggle").classList.add("on");
         this.renderClip();
     }
 
-    private setClipEnd(): void {
-        if (!this.recording) return;
-        const now = this.video.currentTime;
-        this.clipEnd = now;
-        if (this.clipStart === null || now - this.clipStart < MIN_CLIP) this.clipStart = Math.max(0, now - DEFAULT_CLIP);
-        this.savedClip = null;
-        this.renderClip();
-    }
-
-    private clearClip(): void {
-        this.clipStart = null;
-        this.clipEnd = null;
+    private closeClip(): void {
+        this.clipOpen = false;
         this.previewing = false;
+        this.drag = null;
+        byId("clip-editor").hidden = true;
+        byId("clip-band").hidden = true;
+        byId("clip-toggle").classList.remove("on");
+    }
+
+    private setClip(start: number, end: number): void {
+        const [clampedStart, clampedEnd] = clampRange(start, end, this.duration(), MIN_CLIP);
+        this.clipStart = clampedStart;
+        this.clipEnd = clampedEnd;
+        this.savedClip = null;
         this.renderClip();
     }
 
-    private previewClip(): void {
-        if (this.clipStart === null || this.clipEnd === null) return;
-        this.video.currentTime = this.clipStart;
-        this.previewing = true;
-        this.video.play().catch(() => (this.previewing = false));
+    private centerView(): void {
+        const duration = this.duration();
+        const span = Math.min(this.viewSpan, duration);
+        const center = (this.clipStart + this.clipEnd) / 2;
+        this.viewSpan = span;
+        this.viewStart = Math.min(Math.max(0, center - span / 2), Math.max(0, duration - span));
+    }
+
+    private zoom(direction: 1 | -1): void {
+        const duration = this.duration();
+        const spans = [...ZOOM_SPANS.filter((span) => span < duration), duration];
+        const index = spans.findIndex((span) => span >= this.viewSpan - 0.01);
+        const next = spans[Math.min(spans.length - 1, Math.max(0, (index === -1 ? spans.length - 1 : index) - direction))];
+        if (next === undefined) return;
+        this.viewSpan = next;
+        this.centerView();
+        this.renderClip();
+    }
+
+    private setupClipEditor(): void {
+        byId("clip-toggle").addEventListener("click", () => this.toggleClip());
+        byId("clip-close").addEventListener("click", () => this.closeClip());
+        byId("clip-zoom-in").addEventListener("click", () => this.zoom(1));
+        byId("clip-zoom-out").addEventListener("click", () => this.zoom(-1));
+        byId("clip-preview").addEventListener("click", () => {
+            this.video.currentTime = this.clipStart;
+            this.previewing = true;
+            this.video.play().catch(() => (this.previewing = false));
+        });
+        byId("clip-save").addEventListener("click", () => void this.saveClip());
+        byId("clip-open").addEventListener("click", () => {
+            if (this.savedClip) this.handlers.open(this.savedClip);
+        });
+
+        const timelineEl = byId("clip-timeline");
+        const timeAt = (clientX: number) => {
+            const rect = timelineEl.getBoundingClientRect();
+            const ratio = (clientX - rect.left) / rect.width;
+            return Math.min(this.duration(), Math.max(0, this.viewStart + ratio * this.viewSpan));
+        };
+
+        timelineEl.addEventListener("pointerdown", (event) => {
+            const target = event.target as HTMLElement;
+            const time = timeAt(event.clientX);
+            const handle = target.dataset.drag;
+            if (handle === "start" || handle === "end") this.drag = { mode: handle, offset: 0 };
+            else if (target.id === "clip-box") this.drag = { mode: "move", offset: time - this.clipStart };
+            else this.drag = { mode: "seek", offset: 0 };
+            timelineEl.setPointerCapture(event.pointerId);
+            this.previewing = false;
+            this.video.pause();
+            this.applyDrag(time);
+        });
+        timelineEl.addEventListener("pointermove", (event) => {
+            if (this.drag) this.applyDrag(timeAt(event.clientX));
+        });
+        const stop = () => {
+            this.drag = null;
+        };
+        timelineEl.addEventListener("pointerup", stop);
+        timelineEl.addEventListener("pointercancel", stop);
+        timelineEl.addEventListener(
+            "wheel",
+            (event) => {
+                event.preventDefault();
+                this.zoom(event.deltaY < 0 ? 1 : -1);
+            },
+            { passive: false },
+        );
+    }
+
+    private applyDrag(time: number): void {
+        const drag = this.drag;
+        if (!drag) return;
+        const duration = this.duration();
+        switch (drag.mode) {
+            case "start":
+                this.clipStart = Math.min(Math.max(0, time), this.clipEnd - MIN_CLIP);
+                this.mainScrub.seek(this.clipStart);
+                break;
+            case "end":
+                this.clipEnd = Math.max(Math.min(duration, time), this.clipStart + MIN_CLIP);
+                this.mainScrub.seek(this.clipEnd);
+                break;
+            case "move": {
+                const length = this.clipEnd - this.clipStart;
+                const start = Math.min(Math.max(0, time - drag.offset), duration - length);
+                this.clipStart = start;
+                this.clipEnd = start + length;
+                this.mainScrub.seek(start);
+                break;
+            }
+            case "seek":
+                this.mainScrub.seek(time);
+                break;
+        }
+        this.savedClip = null;
+        this.renderClip();
     }
 
     private renderClip(): void {
-        const start = this.clipStart;
-        const end = this.clipEnd;
-        const ready = start !== null && end !== null && end - start >= MIN_CLIP;
-        const range = byId("clip-range");
-        if (start === null && end === null) range.textContent = "開始と終了を決めてください";
-        else if (!ready) range.textContent = `${formatTime(start ?? 0)} 〜 （終了を決めてください）`;
-        else range.textContent = `${formatTime(start!)} 〜 ${formatTime(end!)}（${Math.round(end! - start!)}秒）`;
+        if (!this.clipOpen) return;
+        const duration = this.duration();
+        const span = this.viewSpan;
+        const toPercent = (time: number) => ((time - this.viewStart) / span) * 100;
 
-        byId<HTMLButtonElement>("clip-save").disabled = !ready || this.clipBusy;
-        byId<HTMLButtonElement>("clip-save").textContent = this.clipBusy ? "保存中…" : "クリップを保存";
-        byId("clip-preview").hidden = !ready;
-        byId("clip-clear").hidden = start === null && end === null;
+        const box = byId("clip-box");
+        const left = Math.max(0, toPercent(this.clipStart));
+        const right = Math.min(100, toPercent(this.clipEnd));
+        box.hidden = right <= 0 || left >= 100;
+        box.style.left = `${left}%`;
+        box.style.width = `${Math.max(0, right - left)}%`;
+
+        const step = pickTickStep(span);
+        const ticks: HTMLElement[] = [];
+        for (let time = Math.ceil(this.viewStart / step) * step; time <= this.viewStart + span; time += step) {
+            const percent = toPercent(time);
+            if (percent < 3 || percent > 97) continue;
+            const tick = el("span", { class: "tick", text: formatTime(time) });
+            tick.style.left = `${percent}%`;
+            ticks.push(tick);
+        }
+        byId("clip-ticks").replaceChildren(...ticks);
+
+        byId("clip-zoom").textContent = span >= duration - 0.01 ? "全体" : `${formatSpan(span)}表示`;
+        byId("clip-start").textContent = formatPrecise(this.clipStart);
+        byId("clip-end").textContent = formatPrecise(this.clipEnd);
+        byId("clip-len").textContent = `${(this.clipEnd - this.clipStart).toFixed(1)}秒`;
+        const save = byId<HTMLButtonElement>("clip-save");
+        save.disabled = this.clipBusy;
+        save.textContent = this.clipBusy ? "保存中…" : "保存";
+
+        const muted = this.mutedNames();
+        if (!this.clipBusy && !this.savedClip) {
+            byId("clip-note").textContent =
+                muted.length > 0
+                    ? `ミュート中の音声（${muted.join("・")}）はクリップに入りません`
+                    : "つまみを動かして範囲を決めます。I キーで開始、O キーで終了を今の位置にできます";
+        }
 
         const band = byId("clip-band");
-        const duration = this.video.duration;
-        if (start === null || !Number.isFinite(duration) || duration <= 0) {
-            band.hidden = true;
-            return;
+        band.hidden = duration === 0;
+        if (duration > 0) {
+            band.style.left = `${(this.clipStart / duration) * 100}%`;
+            band.style.width = `${((this.clipEnd - this.clipStart) / duration) * 100}%`;
         }
-        const left = (start / duration) * 100;
-        const right = ((end ?? start) / duration) * 100;
-        band.hidden = false;
-        band.style.left = `${left}%`;
-        band.style.width = `${Math.max(0.4, right - left)}%`;
+        this.renderPlayhead();
+    }
+
+    private renderPlayhead(): void {
+        const head = byId("clip-playhead");
+        const percent = ((this.video.currentTime - this.viewStart) / this.viewSpan) * 100;
+        head.hidden = percent < 0 || percent > 100;
+        head.style.left = `${percent}%`;
     }
 
     private async saveClip(): Promise<void> {
         const recording = this.recording;
-        const start = this.clipStart;
-        const end = this.clipEnd;
-        if (!recording || start === null || end === null || this.clipBusy) return;
+        if (!recording || this.clipBusy) return;
         this.clipBusy = true;
         this.video.pause();
         const note = byId("clip-note");
@@ -555,12 +861,10 @@ export class Player {
         byId("clip-open").hidden = true;
         this.renderClip();
         try {
-            const id = await commands.createClip(recording.videoId, start, end);
+            const id = await commands.exportVideo(recording.videoId, this.clipStart, this.clipEnd, this.mutedTracks());
             if (this.recording?.videoId !== recording.videoId) return;
             this.savedClip = id;
-            this.clipStart = null;
-            this.clipEnd = null;
-            note.textContent = `保存しました（${videoName(id)}）。ライブラリの「クリップ」にも並んでいます`;
+            note.textContent = `保存しました（${videoName(id)}）。ライブラリの「クリップ」に並んでいます`;
             byId("clip-open").hidden = false;
         } catch (error) {
             note.textContent = String(error);
@@ -584,7 +888,7 @@ export class Player {
         })();
         this.renderTracks();
         if (!hasTracks) {
-            note.textContent = "この録画は音声が1つにまとまっています";
+            note.textContent = "この動画は音声が1つにまとまっています";
             return;
         }
         note.textContent = "音声トラックを準備しています…";
@@ -635,6 +939,7 @@ export class Player {
     private renderTracks(): void {
         const container = byId("tracks");
         const separate = this.tracks.length > 0;
+        byId("export-row").hidden = !separate;
         if (!separate) {
             const on = this.videoAudioOn;
             const button = this.trackButton("音声", on);
@@ -653,10 +958,17 @@ export class Player {
                     track.on = !track.on;
                     this.applyAudio();
                     this.renderTracks();
+                    this.renderClip();
                 });
                 return button;
             }),
         );
+        const muted = this.mutedNames();
+        byId<HTMLButtonElement>("export-audio").disabled = muted.length === 0;
+        if (!this.exported) {
+            byId("export-note").textContent =
+                muted.length === 0 ? "消したい音声を押してミュートすると、その音声を消した動画を保存できます" : "";
+        }
     }
 
     private trackButton(name: string, on: boolean): HTMLButtonElement {
@@ -670,8 +982,25 @@ export class Player {
     }
 }
 
-function highlightIdOf(videoId: string): string {
-    return `highlights/${videoName(videoId)}.mp4`;
+function eventGlyph(kind: Kind): SVGSVGElement {
+    return icon(ICONS[kind], 14);
+}
+
+function eventBadge(kind: Kind, size: number): HTMLElement {
+    const badge = el("span", { class: `event-badge k-${kind}` }, [icon(ICONS[kind], Math.round(size * 0.62))]);
+    badge.style.width = `${size}px`;
+    badge.style.height = `${size}px`;
+    return badge;
+}
+
+function formatPrecise(seconds: number): string {
+    return `${formatTime(seconds)}.${Math.floor((seconds % 1) * 10)}`;
+}
+
+function formatSpan(seconds: number): string {
+    if (seconds < 60) return `${Math.round(seconds)}秒`;
+    const minutes = seconds / 60;
+    return Number.isInteger(minutes) ? `${minutes}分` : `${minutes.toFixed(1)}分`;
 }
 
 function mediaErrorText(error: MediaError | null): string {

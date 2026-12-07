@@ -114,7 +114,10 @@ export type Recording = {
     recordedAt: number;
     kind: VideoKind;
     sourceVideoId: string | null;
+    highlightVideoId: string | null;
 };
+
+export type Thumbnail = { path: string; duration: number };
 
 export type VideoKind = "game" | "highlight" | "clip";
 
@@ -197,5 +200,7 @@ export const commands = {
     showInFolder: (path: string) => invoke<void>("show_in_folder", { path }),
     isRecording: () => invoke<boolean>("is_recording"),
     checkBlackVideo: (videoId: string) => invoke<boolean>("check_black_video", { videoId }),
-    createClip: (videoId: string, start: number, end: number) => invoke<string>("create_clip", { videoId, start, end }),
+    exportVideo: (videoId: string, start: number | null, end: number | null, muted: number[]) =>
+        invoke<string>("export_video", { videoId, start, end, muted }),
+    getThumbnail: (videoId: string) => invoke<Thumbnail | null>("get_thumbnail", { videoId }),
 };

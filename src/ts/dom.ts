@@ -48,6 +48,13 @@ export const ICONS = {
     pause: '<rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect>',
     speaker: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19"></polygon><path d="M15.5 8.5a5 5 0 0 1 0 7"></path>',
     muted: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19"></polygon><line x1="22" y1="9" x2="16" y2="15"></line><line x1="16" y1="9" x2="22" y2="15"></line>',
+    kill: '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"></path><path d="m13 19 6-6"></path><path d="m16 16 4 4"></path><path d="m19 21 2-2"></path>',
+    assist: '<path d="M7 11V7a2 2 0 0 1 4 0v4"></path><path d="M11 10V5a2 2 0 0 1 4 0v5"></path><path d="M15 10V7a2 2 0 0 1 4 0v6a7 7 0 0 1-7 7h-1a6 6 0 0 1-5-3l-2.6-4.4a2 2 0 0 1 3.4-2L7 13"></path>',
+    death: '<path d="M12 3a8 8 0 0 0-8 8c0 2.4 1 4.5 3 6v3h10v-3c2-1.5 3-3.6 3-6a8 8 0 0 0-8-8z"></path><circle cx="9" cy="11" r="1.6"></circle><circle cx="15" cy="11" r="1.6"></circle><path d="M10 20v-2M14 20v-2"></path>',
+    objective: '<path d="M12 2c1 3 4 4 4 8a4 4 0 0 1-8 0c0-2 1-3 1-3s-3 1-3 5a6 6 0 0 0 12 0c0-5-3-8-6-10z"></path>',
+    structure: '<path d="M5 21V8l2-2V3h3v2h4V3h3v3l2 2v13z"></path><path d="M10 21v-4a2 2 0 0 1 4 0v4"></path>',
+    mark: '<path d="M5 21V4"></path><path d="M5 4h11l-2 4 2 4H5"></path>',
+    scissors: '<circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><line x1="20" y1="4" x2="8.1" y2="15.9"></line><line x1="14.5" y1="14.5" x2="20" y2="20"></line><line x1="8.1" y1="8.1" x2="12" y2="12"></line>',
 };
 
 export function formatTime(seconds: number): string {

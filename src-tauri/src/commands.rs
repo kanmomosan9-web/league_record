@@ -94,6 +94,14 @@ pub struct Recording {
     recorded_at: u64,
     kind: String,
     source_video_id: Option<String>,
+    highlight_video_id: Option<String>,
+}
+
+fn match_key(metadata: &Option<MetadataFile>) -> Option<String> {
+    match metadata {
+        Some(MetadataFile::Metadata(game)) => Some(game.match_id.to_string()),
+        _ => None,
+    }
 }
 
 #[cfg_attr(test, specta::specta)]
@@ -118,6 +126,7 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
                 recorded_at,
                 kind: String::from("game"),
                 source_video_id: None,
+                highlight_video_id: None,
             });
         }
     }
@@ -131,17 +140,37 @@ pub fn get_recordings_list(app_handle: AppHandle) -> Vec<Recording> {
             if kind == "highlight" {
                 postprocess::ensure_highlight_metadata(&path, &root);
             }
-            let source_video_id = (kind == "highlight")
-                .then(|| name.clone())
-                .filter(|source| root.join(source).is_file());
             ret.push(Recording {
                 video_id: format!("{folder}/{name}"),
                 metadata: action::get_recording_metadata(&path, false).ok(),
                 has_highlight: false,
                 recorded_at: metadata_time_ms(&path),
                 kind: String::from(kind),
-                source_video_id,
+                source_video_id: None,
+                highlight_video_id: None,
             });
+        }
+    }
+
+    let games: std::collections::HashMap<String, String> = ret
+        .iter()
+        .filter(|recording| recording.kind == "game")
+        .filter_map(|recording| Some((match_key(&recording.metadata)?, recording.video_id.clone())))
+        .collect();
+    let highlights: std::collections::HashMap<String, String> = ret
+        .iter()
+        .filter(|recording| recording.kind == "highlight")
+        .filter_map(|recording| Some((match_key(&recording.metadata)?, recording.video_id.clone())))
+        .collect();
+    for recording in &mut ret {
+        let Some(key) = match_key(&recording.metadata) else { continue };
+        match recording.kind.as_str() {
+            "game" => {
+                recording.highlight_video_id = highlights.get(&key).cloned();
+                recording.has_highlight = recording.highlight_video_id.is_some();
+            }
+            "highlight" => recording.source_video_id = games.get(&key).cloned(),
+            _ => {}
         }
     }
     ret
@@ -344,27 +373,60 @@ pub fn show_in_folder(path: PathBuf, settings: State<SettingsWrapper>) {
 }
 
 #[tauri::command]
-pub async fn create_clip(video_id: String, start: f64, end: f64, app_handle: AppHandle) -> Result<String, String> {
+pub async fn export_video(
+    video_id: String,
+    start: Option<f64>,
+    end: Option<f64>,
+    muted: Vec<usize>,
+    app_handle: AppHandle,
+) -> Result<String, String> {
     let Some(video) = resolve(&app_handle, &video_id) else {
-        return Err(String::from("この動画は切り抜けません"));
+        return Err(String::from("この動画は保存し直せません"));
     };
-    if !start.is_finite() || !end.is_finite() || start < 0.0 || end - start < 0.5 {
-        return Err(String::from("開始と終了の位置を確かめてください"));
-    }
+    let range = match (start, end) {
+        (Some(start), Some(end)) => {
+            if !start.is_finite() || !end.is_finite() || start < 0.0 || end - start < 0.5 {
+                return Err(String::from("クリップの範囲を確かめてください"));
+            }
+            Some((start, end))
+        }
+        _ => None,
+    };
 
-    let output = async_runtime::spawn_blocking(move || postprocess::create_clip(&app_handle, &video, start, end))
+    let output = async_runtime::spawn_blocking(move || postprocess::export_video(&app_handle, &video, range, &muted))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| {
-            log::error!("failed to create clip: {e}");
-            String::from("クリップを作れませんでした")
+            log::error!("failed to export video: {e}");
+            String::from("動画を保存できませんでした")
         })?;
 
     let name = output
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .ok_or_else(|| String::from("クリップを作れませんでした"))?;
+        .ok_or_else(|| String::from("動画を保存できませんでした"))?;
     Ok(format!("{}/{name}", postprocess::CLIPS_FOLDER))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbnailInfo {
+    path: PathBuf,
+    duration: f64,
+}
+
+#[tauri::command]
+pub async fn get_thumbnail(video_id: String, app_handle: AppHandle) -> Option<ThumbnailInfo> {
+    let video = resolve(&app_handle, &video_id)?;
+    async_runtime::spawn_blocking(move || postprocess::thumbnail(&app_handle, &video))
+        .await
+        .ok()?
+        .map_err(|e| log::warn!("failed to create thumbnail: {e}"))
+        .ok()
+        .map(|thumbnail| ThumbnailInfo {
+            path: thumbnail.path,
+            duration: thumbnail.duration,
+        })
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
-import { commands, type Recording, type VideoKind } from "./bindings";
-import { byId, clockLabel, dateLabel, el, icon, ICONS } from "./dom";
+import { convertFileSrc } from "@tauri-apps/api/core";
+
+import { commands, type Recording, type Thumbnail, type VideoKind } from "./bindings";
+import { byId, clockLabel, dateLabel, el, formatTime, icon, ICONS } from "./dom";
 import {
     championIcon,
     displayTitle,
@@ -9,7 +11,6 @@ import {
     queueName,
     result,
     RESULT_LABELS,
-    timeline,
     videoName,
 } from "./game";
 
@@ -18,14 +19,14 @@ export type Shelf = "all" | VideoKind;
 
 const SHELVES: [Shelf, string][] = [
     ["all", "すべて"],
-    ["game", "試合全体"],
+    ["game", "フル録画"],
     ["highlight", "ハイライト"],
     ["clip", "クリップ"],
 ];
 
 const SHELF_TITLES: Record<Shelf, string> = {
     all: "ライブラリ",
-    game: "試合全体",
+    game: "フル録画",
     highlight: "ハイライト",
     clip: "クリップ",
 };
@@ -50,6 +51,20 @@ export class Library {
     private shelf: Shelf = "all";
     private champion: string | null = null;
     private search = "";
+    private readonly thumbnails = new Map<string, Thumbnail | null>();
+    private readonly pending = new Map<string, HTMLElement[]>();
+    private readonly observer = new IntersectionObserver(
+        (entries) => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                const target = entry.target as HTMLElement;
+                this.observer.unobserve(target);
+                const videoId = target.dataset.videoId;
+                if (videoId) void this.loadThumbnail(videoId, target);
+            }
+        },
+        { rootMargin: "300px" },
+    );
 
     constructor(private readonly handlers: LibraryHandlers) {
         byId<HTMLInputElement>("search").addEventListener("input", (event) => {
@@ -109,9 +124,9 @@ export class Library {
             default:
                 break;
         }
-        const title = displayTitle(recording);
+        const haystack = `${displayTitle(recording)} ${videoName(recording.videoId)}`.toLowerCase();
         if (this.champion !== null && metadata?.championName !== this.champion) return false;
-        if (this.search && !title.toLowerCase().includes(this.search.toLowerCase())) return false;
+        if (this.search && !haystack.includes(this.search.toLowerCase())) return false;
         return true;
     }
 
@@ -220,54 +235,76 @@ export class Library {
         );
     }
 
+    private async loadThumbnail(videoId: string, thumb: HTMLElement): Promise<void> {
+        if (this.thumbnails.has(videoId)) {
+            this.applyThumbnail(thumb, this.thumbnails.get(videoId) ?? null);
+            return;
+        }
+        const waiting = this.pending.get(videoId);
+        if (waiting) {
+            waiting.push(thumb);
+            return;
+        }
+        this.pending.set(videoId, [thumb]);
+        let info: Thumbnail | null = null;
+        try {
+            info = await commands.getThumbnail(videoId);
+        } catch {
+            info = null;
+        }
+        this.thumbnails.set(videoId, info);
+        for (const target of this.pending.get(videoId) ?? []) this.applyThumbnail(target, info);
+        this.pending.delete(videoId);
+    }
+
+    private applyThumbnail(thumb: HTMLElement, info: Thumbnail | null): void {
+        if (!info) return;
+        const img = el("img", { class: "thumb-img", src: `${convertFileSrc(info.path)}`, alt: "" });
+        img.addEventListener("load", () => thumb.classList.add("has-image"), { once: true });
+        thumb.prepend(img);
+        const duration = thumb.querySelector(".duration");
+        if (duration && info.duration > 0) duration.textContent = formatTime(info.duration);
+    }
+
+    public forgetThumbnails(): void {
+        this.thumbnails.clear();
+    }
+
     private card(recording: Recording): HTMLElement {
         const metadata = gameMetadata(recording.metadata);
         const outcome = result(metadata);
-        const events = metadata ? timeline(metadata) : [];
-        const kills = events.filter((event) => event.kind === "kill").length;
-        const assists = events.filter((event) => event.kind === "assist").length;
         const favorite = isFavorite(recording.metadata);
 
-        const thumb = el("div", { class: "thumb" }, [
-            championIcon(metadata, displayTitle(recording), "size-72"),
-            el("span", {
-                class: `pill ${outcome === "win" ? "win" : outcome === "loss" ? "loss" : "none"}`,
-                text: outcome ? RESULT_LABELS[outcome] : "データなし",
-            }),
-            recording.kind === "game"
-                ? recording.hasHighlight
-                    ? el("span", { class: "hl-badge", text: "ハイライトあり" })
-                    : null
-                : el("span", { class: `kind-badge ${recording.kind}`, text: KIND_TITLES[recording.kind] }),
+        const thumb = el("div", { class: "thumb", "data-video-id": recording.videoId }, [
+            el("div", { class: "thumb-fallback" }, [championIcon(metadata, displayTitle(recording), "size-72")]),
+            el("div", { class: "thumb-tags" }, [
+                el("span", { class: `kind-badge ${recording.kind}`, text: KIND_TITLES[recording.kind] }),
+                outcome
+                    ? el("span", {
+                          class: `pill ${outcome === "win" ? "win" : outcome === "loss" ? "loss" : "none"}`,
+                          text: RESULT_LABELS[outcome],
+                      })
+                    : null,
+                recording.kind === "game" && recording.hasHighlight ? el("span", { class: "hl-badge", text: "ハイライトあり" }) : null,
+            ]),
+            el("div", { class: "thumb-foot" }, [
+                metadata
+                    ? el("span", { class: "thumb-champ" }, [
+                          championIcon(metadata, metadata.championName, "size-26"),
+                          `${metadata.stats.kills}/${metadata.stats.deaths}/${metadata.stats.assists}`,
+                      ])
+                    : el("span"),
+                el("span", { class: "duration" }),
+            ]),
         ]);
+        this.observer.observe(thumb);
 
         const body = el("div", { class: "card-body" }, [
-            el("div", { class: "card-title" }, [
-                el("strong", { text: displayTitle(recording) }),
-                el("span", { class: "muted small", text: metadata ? queueName(metadata) : "" }),
-            ]),
-            recording.kind === "game" ? null : el("span", { class: "muted small file-name", text: videoName(recording.videoId) }),
-            metadata
-                ? el("div", { class: "kda" }, [
-                      el("strong", {
-                          text: `${metadata.stats.kills} / ${metadata.stats.deaths} / ${metadata.stats.assists}`,
-                      }),
-                      el("span", {
-                          class: "muted small",
-                          text: `KDA ${((metadata.stats.kills + metadata.stats.assists) / Math.max(1, metadata.stats.deaths)).toFixed(1)}`,
-                      }),
-                  ])
-                : el("span", { class: "muted small", text: "試合データを取得できませんでした" }),
-            el("div", { class: "card-foot" }, [
-                el("span", { text: clockLabel(recording.recordedAt) }),
-                metadata
-                    ? el("span", {}, [
-                          el("span", { class: "c-kill", text: `キル ${kills}` }),
-                          " · ",
-                          el("span", { class: "c-assist", text: `アシスト ${assists}` }),
-                      ])
-                    : null,
-            ]),
+            el("strong", { class: "card-name", text: videoName(recording.videoId), title: videoName(recording.videoId) }),
+            el("span", {
+                class: "muted small",
+                text: [metadata ? queueName(metadata) : "試合データなし", `${dateLabel(recording.recordedAt)} ${clockLabel(recording.recordedAt)}`].join(" · "),
+            }),
         ]);
 
         const card = el("div", { class: "card-wrap" });

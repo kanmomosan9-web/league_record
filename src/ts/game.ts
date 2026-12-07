@@ -157,7 +157,7 @@ export function videoName(videoId: string): string {
 }
 
 export const KIND_TITLES: Record<VideoKind, string> = {
-    game: "試合全体",
+    game: "フル録画",
     highlight: "ハイライト",
     clip: "クリップ",
 };

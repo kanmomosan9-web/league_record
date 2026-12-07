@@ -60,7 +60,8 @@ fn main() {
             commands::show_in_folder,
             commands::is_recording,
             commands::check_black_video,
-            commands::create_clip
+            commands::export_video,
+            commands::get_thumbnail
         ])
         .setup(|app| app.app_handle().setup().map_err(anyhow::Error::into))
         .build(tauri::generate_context!());

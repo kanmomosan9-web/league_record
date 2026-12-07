@@ -114,21 +114,66 @@
                                 <svg width="28" height="28" viewBox="0 0 24 24" fill="#0f1115" aria-hidden="true"><polygon points="7 4 20 12 7 20"></polygon></svg>
                             </button>
                         </div>
-                        <div class="seek-wrap">
+                        <div id="seek-wrap" class="seek-wrap">
+                            <div id="markers" class="markers"></div>
                             <div id="seek" class="seek">
                                 <div class="seek-track"></div>
                                 <div id="clip-band" class="clip-band" hidden></div>
                                 <div id="seek-fill" class="seek-fill"></div>
-                                <div id="markers"></div>
                                 <div id="seek-head" class="seek-head"></div>
+                            </div>
+                            <div id="hover-pop" class="hover-pop" hidden>
+                                <div class="pop-frame"><video id="preview" muted preload="auto"></video><span id="pop-time" class="pop-time"></span></div>
+                                <div id="pop-list" class="pop-list"></div>
+                            </div>
+                        </div>
+                        <div id="clip-editor" class="clip-editor" hidden>
+                            <div id="clip-timeline" class="clip-timeline">
+                                <div id="clip-ticks" class="clip-ticks"></div>
+                                <div id="clip-box" class="clip-box">
+                                    <span class="clip-handle start" data-drag="start" aria-label="開始位置"></span>
+                                    <span class="clip-handle end" data-drag="end" aria-label="終了位置"></span>
+                                </div>
+                                <div id="clip-playhead" class="clip-playhead"></div>
+                            </div>
+                            <div class="clip-bar">
+                                <div class="zoom">
+                                    <button type="button" id="clip-zoom-out" class="btn icon-btn" aria-label="縮小">−</button>
+                                    <span id="clip-zoom" class="zoom-label"></span>
+                                    <button type="button" id="clip-zoom-in" class="btn icon-btn" aria-label="拡大">＋</button>
+                                </div>
+                                <div class="clip-times">
+                                    <span class="clip-time"><span class="muted small">開始</span><strong id="clip-start"></strong></span>
+                                    <span class="clip-time"><span class="muted small">終了</span><strong id="clip-end"></strong></span>
+                                    <span class="clip-time"><span class="muted small">長さ</span><strong id="clip-len"></strong></span>
+                                </div>
+                                <div class="clip-actions">
+                                    <button type="button" id="clip-preview" class="btn">範囲を再生</button>
+                                    <button type="button" id="clip-save" class="btn primary">保存</button>
+                                    <button type="button" id="clip-close" class="btn icon-btn" aria-label="クリップをやめる">×</button>
+                                </div>
+                            </div>
+                            <div class="clip-foot">
+                                <span id="clip-note" class="muted small"></span>
+                                <button type="button" id="clip-open" class="link-btn" hidden>クリップを開く</button>
                             </div>
                         </div>
                         <div class="controls">
                             <button type="button" id="play" class="btn icon-btn" aria-label="再生"></button>
-                            <button type="button" id="prev-ev" class="btn">◀ 前のイベント</button>
-                            <button type="button" id="next-ev" class="btn">次のイベント ▶</button>
+                            <button type="button" id="prev-ev" class="btn" title="前のイベント（Shift + ←）">◀ 前</button>
+                            <button type="button" id="next-ev" class="btn" title="次のイベント（Shift + →）">次 ▶</button>
                             <span id="time" class="time">0:00 / 0:00</span>
                             <div class="controls-right">
+                                <button type="button" id="clip-toggle" class="btn">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <circle cx="6" cy="6" r="3"></circle>
+                                        <circle cx="6" cy="18" r="3"></circle>
+                                        <line x1="20" y1="4" x2="8.1" y2="15.9"></line>
+                                        <line x1="14.5" y1="14.5" x2="20" y2="20"></line>
+                                        <line x1="8.1" y1="8.1" x2="12" y2="12"></line>
+                                    </svg>
+                                    クリップを作成（C）
+                                </button>
                                 <label class="volume">音量<input id="volume" type="range" min="0" max="1" step="0.05" value="1" /></label>
                                 <select id="rate" aria-label="再生速度">
                                     <option value="0.5">0.5x</option>
@@ -140,25 +185,15 @@
                             </div>
                         </div>
                         <div class="panels">
-                            <div class="panel clip-panel">
-                                <span class="panel-title">クリップを作る（I キーで開始、O キーで終了）</span>
-                                <div class="clip-row">
-                                    <button type="button" id="clip-in" class="btn">開始をここに</button>
-                                    <button type="button" id="clip-out" class="btn">終了をここに</button>
-                                    <span id="clip-range" class="clip-range">開始と終了を決めてください</span>
-                                    <button type="button" id="clip-preview" class="link-btn" hidden>範囲を再生</button>
-                                    <button type="button" id="clip-clear" class="link-btn" hidden>やり直す</button>
-                                </div>
-                                <div class="clip-row">
-                                    <button type="button" id="clip-save" class="btn primary" disabled>クリップを保存</button>
-                                    <span id="clip-note" class="muted small"></span>
-                                    <button type="button" id="clip-open" class="link-btn" hidden>クリップを開く</button>
-                                </div>
-                            </div>
                             <div class="panel">
                                 <span class="panel-title">音声（押すとミュート）</span>
                                 <div id="tracks" class="chips"></div>
                                 <span id="tracks-note" class="muted small"></span>
+                                <div id="export-row" class="export-row" hidden>
+                                    <button type="button" id="export-audio" class="btn">ミュートした音声を消して新しい動画で保存</button>
+                                    <span id="export-note" class="muted small"></span>
+                                    <button type="button" id="export-open" class="link-btn" hidden>開く</button>
+                                </div>
                             </div>
                             <div class="panel">
                                 <span class="panel-title">シークバーに出す印</span>

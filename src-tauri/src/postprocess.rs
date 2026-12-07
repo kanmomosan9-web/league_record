@@ -4,6 +4,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tauri::path::BaseDirectory;
@@ -18,9 +19,11 @@ const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const TRACKS_FOLDER: &str = ".tracks";
 pub const HIGHLIGHTS_FOLDER: &str = "highlights";
 pub const CLIPS_FOLDER: &str = "clips";
+const THUMBS_FOLDER: &str = ".thumbs";
 const KEYFRAME_INTERVAL_SECS: f64 = 2.0;
 
 static FFMPEG_LOCK: Mutex<()> = Mutex::new(());
+static THUMB_LOCK: Mutex<()> = Mutex::new(());
 
 fn stem(video: &Path) -> String {
     video
@@ -43,11 +46,25 @@ pub fn highlight_path(video: &Path) -> PathBuf {
         .join(format!("{}.mp4", stem(video)))
 }
 
+fn thumb_path(video: &Path) -> PathBuf {
+    video.with_file_name(THUMBS_FOLDER).join(format!("{}.jpg", stem(video)))
+}
+
+fn duration_path(video: &Path) -> PathBuf {
+    video.with_file_name(THUMBS_FOLDER).join(format!("{}.txt", stem(video)))
+}
+
 pub fn rename_sidecars(video: &Path, new_video: &Path) {
-    let from = tracks_dir(video);
-    if from.exists() {
-        if let Err(e) = fs::rename(&from, tracks_dir(new_video)) {
-            log::warn!("failed to rename {}: {e}", from.display());
+    let renames = [
+        (tracks_dir(video), tracks_dir(new_video)),
+        (thumb_path(video), thumb_path(new_video)),
+        (duration_path(video), duration_path(new_video)),
+    ];
+    for (from, to) in renames {
+        if from.exists() {
+            if let Err(e) = fs::rename(&from, &to) {
+                log::warn!("failed to rename {}: {e}", from.display());
+            }
         }
     }
 }
@@ -59,6 +76,132 @@ pub fn delete_sidecars(video: &Path) {
             log::warn!("failed to delete {}: {e}", tracks.display());
         }
     }
+    for file in [thumb_path(video), duration_path(video)] {
+        if file.is_file() {
+            if let Err(e) = fs::remove_file(&file) {
+                log::warn!("failed to delete {}: {e}", file.display());
+            }
+        }
+    }
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c => c,
+        })
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        String::from("video")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn queue_label(metadata: &GameMetadata) -> String {
+    match metadata.queue.id {
+        -1 => String::from("練習ツール"),
+        0 => String::from("カスタム"),
+        _ => metadata.queue.name.clone(),
+    }
+}
+
+pub fn video_title(kind: &str, metadata: &GameMetadata) -> String {
+    let stats = &metadata.stats;
+    sanitize_file_name(&format!(
+        "{kind} - {} - {}_{}_{} - {}",
+        metadata.champion_name,
+        stats.kills,
+        stats.deaths,
+        stats.assists,
+        queue_label(metadata)
+    ))
+}
+
+fn unique_video_path(folder: &Path, title: &str) -> PathBuf {
+    let mut candidate = folder.join(format!("{title}.mp4"));
+    let mut number = 2;
+    while candidate.exists() || candidate.with_extension("json").exists() {
+        candidate = folder.join(format!("{title} ({number}).mp4"));
+        number += 1;
+    }
+    candidate
+}
+
+fn rename_finished_recording(video: &Path, metadata: &GameMetadata) -> Option<PathBuf> {
+    let folder = video.parent()?;
+    let target = unique_video_path(folder, &video_title("フル録画", metadata));
+    let new_name = target.file_name()?.to_string_lossy().into_owned();
+    for _ in 0..15 {
+        match action::rename_recording(video.to_path_buf(), new_name.clone()) {
+            Ok(true) => return Some(target),
+            Ok(false) => return None,
+            Err(e) => {
+                log::warn!("recording not renamed yet: {e}");
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+    None
+}
+
+pub struct Thumbnail {
+    pub path: PathBuf,
+    pub duration: f64,
+}
+
+fn parse_duration(log: &str) -> Option<f64> {
+    let value = log.split("Duration:").nth(1)?.split(',').next()?.trim();
+    let mut parts = value.split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+pub fn thumbnail(app_handle: &AppHandle, video: &Path) -> Result<Thumbnail> {
+    let path = thumb_path(video);
+    let duration_file = duration_path(video);
+    let cached = || -> Option<Thumbnail> {
+        if !path.is_file() {
+            return None;
+        }
+        let duration = fs::read_to_string(&duration_file).ok()?.trim().parse().ok()?;
+        Some(Thumbnail {
+            path: path.clone(),
+            duration,
+        })
+    };
+    if let Some(thumbnail) = cached() {
+        return Ok(thumbnail);
+    }
+
+    let _guard = THUMB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(thumbnail) = cached() {
+        return Ok(thumbnail);
+    }
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut command = ffmpeg(app_handle)?;
+    command
+        .args(["-loglevel", "info", "-ss", "0.5", "-i"])
+        .arg(video)
+        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
+        .arg(&path);
+    let output = command.output().context("failed to start ffmpeg")?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    let duration = parse_duration(&log).unwrap_or(0.0);
+    if !output.status.success() || !path.is_file() {
+        bail!("thumbnail failed: {log}");
+    }
+    fs::write(&duration_file, duration.to_string())?;
+    Ok(Thumbnail { path, duration })
 }
 
 fn ffmpeg(app_handle: &AppHandle) -> Result<Command> {
@@ -219,9 +362,15 @@ pub fn derived_metadata(metadata: &GameMetadata, segments: &[(f64, f64)]) -> Gam
     derived
 }
 
-fn save_derived_metadata(source: &Path, output: &Path, segments: &[(f64, f64)]) {
+fn save_derived_metadata(source: &Path, output: &Path, segments: &[(f64, f64)], keep_tracks: bool) {
     let metadata = match action::get_recording_metadata(source, false) {
-        Ok(MetadataFile::Metadata(metadata)) => MetadataFile::Metadata(derived_metadata(&metadata, segments)),
+        Ok(MetadataFile::Metadata(metadata)) => {
+            let mut derived = derived_metadata(&metadata, segments);
+            if !keep_tracks {
+                derived.audio_tracks.clear();
+            }
+            MetadataFile::Metadata(derived)
+        }
         _ => MetadataFile::NoData(crate::recorder::NoData { favorite: false }),
     };
     if let Err(e) = action::save_recording_metadata(output, &metadata) {
@@ -242,70 +391,111 @@ pub fn ensure_highlight_metadata(highlight: &Path, recordings: &Path) {
     }
 }
 
-fn unique_clip_path(video: &Path, start: f64, end: f64) -> PathBuf {
-    let label = |secs: f64| {
-        let secs = secs.max(0.0).round() as u64;
-        format!("{}m{:02}s", secs / 60, secs % 60)
-    };
-    let folder = video
-        .parent()
-        .map(|parent| {
-            if parent.file_name().is_some_and(|name| name == HIGHLIGHTS_FOLDER || name == CLIPS_FOLDER) {
-                parent.with_file_name(CLIPS_FOLDER)
-            } else {
-                parent.join(CLIPS_FOLDER)
-            }
-        })
-        .unwrap_or_else(|| PathBuf::from(CLIPS_FOLDER));
-    let base = format!("{}_{}-{}", stem(video), label(start), label(end));
-    let mut candidate = folder.join(format!("{base}.mp4"));
-    let mut number = 2;
-    while candidate.exists() {
-        candidate = folder.join(format!("{base}_{number}.mp4"));
-        number += 1;
+fn clips_folder(video: &Path) -> PathBuf {
+    match video.parent() {
+        Some(parent) if parent.file_name().is_some_and(|name| name == HIGHLIGHTS_FOLDER || name == CLIPS_FOLDER) => {
+            parent.with_file_name(CLIPS_FOLDER)
+        }
+        Some(parent) => parent.join(CLIPS_FOLDER),
+        None => PathBuf::from(CLIPS_FOLDER),
     }
-    candidate
 }
 
-pub fn create_clip(app_handle: &AppHandle, video: &Path, start: f64, end: f64) -> Result<PathBuf> {
+fn audio_args(track_count: usize, muted: &[usize]) -> (Vec<String>, bool) {
+    let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
+    if track_count == 0 || muted.is_empty() {
+        return (owned(&["-map", "0:a?", "-c:a", "copy"]), true);
+    }
+    let enabled: Vec<usize> = (1..=track_count).filter(|track| !muted.contains(track)).collect();
+    match enabled.as_slice() {
+        [] => (owned(&["-an"]), false),
+        [track] => (
+            vec![
+                String::from("-map"),
+                format!("0:a:{track}"),
+                String::from("-c:a"),
+                String::from("copy"),
+            ],
+            false,
+        ),
+        tracks => {
+            let inputs: String = tracks.iter().map(|track| format!("[0:a:{track}]")).collect();
+            let filter = format!("{inputs}amix=inputs={}:normalize=0[mix]", tracks.len());
+            (
+                vec![
+                    String::from("-filter_complex"),
+                    filter,
+                    String::from("-map"),
+                    String::from("[mix]"),
+                    String::from("-c:a"),
+                    String::from("aac"),
+                    String::from("-b:a"),
+                    String::from("192k"),
+                ],
+                false,
+            )
+        }
+    }
+}
+
+pub fn export_video(app_handle: &AppHandle, video: &Path, range: Option<(f64, f64)>, muted: &[usize]) -> Result<PathBuf> {
+    let metadata = action::get_recording_metadata(video, false).ok();
+    let track_count = metadata.as_ref().map_or(0, |metadata| audio_track_names(metadata).len());
+    let (audio, keep_tracks) = audio_args(track_count, muted);
+
     let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    let output = unique_clip_path(video, start, end);
-    if let Some(folder) = output.parent() {
-        fs::create_dir_all(folder)?;
-    }
+    let folder = clips_folder(video);
+    fs::create_dir_all(&folder)?;
+    let title = match (&metadata, range) {
+        (Some(MetadataFile::Metadata(game)), Some(_)) => video_title("クリップ", game),
+        (_, Some(_)) => sanitize_file_name(&format!("クリップ - {}", stem(video))),
+        (_, None) => sanitize_file_name(&format!("{}（音声を編集）", stem(video))),
+    };
+    let output = unique_video_path(&folder, &title);
 
-    let mut command = ffmpeg(app_handle)?;
-    command
-        .args(["-ss", &format!("{start:.3}")])
-        .arg("-i")
-        .arg(video)
-        .args(["-t", &format!("{:.3}", end - start)])
-        .args(["-map", "0", "-c:v", "h264_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", "20"])
-        .args(["-c:a", "copy", "-movflags", "+faststart"])
-        .arg(&output);
-    let segment = match run(command) {
-        Ok(()) => (start, end),
-        Err(e) => {
-            log::warn!("re-encoding clip failed, cutting at keyframes instead: {e}");
-            let start = keyframe_before(start);
-            let mut command = ffmpeg(app_handle)?;
-            command
-                .args(["-ss", &format!("{start:.3}")])
-                .arg("-i")
-                .arg(video)
-                .args(["-t", &format!("{:.3}", end - start)])
-                .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
-                .arg(&output);
-            if let Err(e) = run(command) {
+    let build = |start: Option<f64>, end: Option<f64>, reencode: bool| -> Result<Command> {
+        let mut command = ffmpeg(app_handle)?;
+        if let Some(start) = start {
+            command.args(["-ss", &format!("{start:.3}")]);
+        }
+        command.arg("-i").arg(video);
+        if let (Some(start), Some(end)) = (start, end) {
+            command.args(["-t", &format!("{:.3}", end - start)]);
+        }
+        command.args(["-map", "0:v:0"]);
+        if reencode {
+            command.args(["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", "20"]);
+        } else {
+            command.args(["-c:v", "copy", "-avoid_negative_ts", "make_zero"]);
+        }
+        command.args(&audio).args(["-movflags", "+faststart"]).arg(&output);
+        Ok(command)
+    };
+
+    let segment = match range {
+        None => {
+            if let Err(e) = run(build(None, None, false)?) {
                 _ = fs::remove_file(&output);
                 return Err(e);
             }
-            (start, end)
+            (0.0, f64::MAX)
         }
+        Some((start, end)) => match run(build(Some(start), Some(end), true)?) {
+            Ok(()) => (start, end),
+            Err(e) => {
+                log::warn!("re-encoding clip failed, cutting at keyframes instead: {e}");
+                let start = keyframe_before(start);
+                if let Err(e) = run(build(Some(start), Some(end), false)?) {
+                    _ = fs::remove_file(&output);
+                    return Err(e);
+                }
+                (start, end)
+            }
+        },
     };
 
-    save_derived_metadata(video, &output, &[segment]);
+    save_derived_metadata(video, &output, &[segment], keep_tracks);
     Ok(output)
 }
 
@@ -322,7 +512,9 @@ pub fn create_highlight(
 
     let _guard = FFMPEG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
-    let output = highlight_path(video);
+    let highlights = video.with_file_name(HIGHLIGHTS_FOLDER);
+    fs::create_dir_all(&highlights)?;
+    let output = unique_video_path(&highlights, &video_title("ハイライト", metadata));
     let parts_dir = video.with_file_name(HIGHLIGHTS_FOLDER).join(format!(".parts_{}", stem(video)));
     fs::create_dir_all(&parts_dir)?;
 
@@ -354,12 +546,17 @@ pub fn create_highlight(
 
     _ = fs::remove_dir_all(&parts_dir);
     result?;
-    save_derived_metadata(video, &output, &segments);
+    save_derived_metadata(video, &output, &segments, true);
     Ok(Some(output))
 }
 
 pub fn after_game(app_handle: &AppHandle, video: &Path) {
     let Ok(metadata) = action::get_recording_metadata(video, false) else { return };
+    let renamed = match &metadata {
+        MetadataFile::Metadata(game) => rename_finished_recording(video, game),
+        _ => None,
+    };
+    let video = renamed.as_deref().unwrap_or(video);
 
     let track_count = audio_track_names(&metadata).len();
     if track_count > 0 {
@@ -379,16 +576,46 @@ pub fn after_game(app_handle: &AppHandle, video: &Path) {
         }
     }
 
-    if let Some(video_id) = video.file_name().map(|name| name.to_string_lossy().into_owned()) {
-        if let Err(e) = app_handle.send_event(AppEvent::MetadataChanged { payload: vec![video_id] }) {
-            log::error!("failed to send event: {e}");
-        }
+    if let Err(e) = thumbnail(app_handle, video) {
+        log::warn!("failed to create thumbnail: {e}");
+    }
+
+    if let Err(e) = app_handle.send_event(AppEvent::RecordingsChanged { payload: () }) {
+        log::error!("failed to send event: {e}");
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{remap, segments};
+    use super::{audio_args, parse_duration, remap, sanitize_file_name, segments};
+
+    #[test]
+    fn keeps_every_track_when_nothing_is_muted() {
+        assert_eq!(audio_args(4, &[]), (vec!["-map".into(), "0:a?".into(), "-c:a".into(), "copy".into()], true));
+    }
+
+    #[test]
+    fn mixes_the_tracks_left_on() {
+        let (args, keep) = audio_args(4, &[2, 3]);
+        assert!(!keep);
+        assert_eq!(args[1], "[0:a:1][0:a:4]amix=inputs=2:normalize=0[mix]");
+        assert_eq!(audio_args(4, &[1, 2, 3]).0, vec!["-map", "0:a:4", "-c:a", "copy"]);
+        assert_eq!(audio_args(2, &[1, 2]).0, vec!["-an"]);
+    }
+
+    #[test]
+    fn file_names_are_safe() {
+        assert_eq!(sanitize_file_name("ランク（ソロ/デュオ）: a?"), "ランク（ソロ_デュオ）_ a_");
+        assert_eq!(sanitize_file_name("  ..  "), "video");
+        assert_eq!(sanitize_file_name("name. "), "name");
+    }
+
+    #[test]
+    fn reads_duration_from_ffmpeg_log() {
+        let log = "Input #0, mov,mp4\n  Duration: 00:02:19.33, start: 0.000000, bitrate: 4642 kb/s";
+        assert!((parse_duration(log).unwrap() - 139.33).abs() < 1e-9);
+        assert_eq!(parse_duration("nothing"), None);
+    }
 
     #[test]
     fn starts_on_keyframes_and_merges_overlaps() {
