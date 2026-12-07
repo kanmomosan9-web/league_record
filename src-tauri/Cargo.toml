@@ -50,7 +50,6 @@ tauri-plugin-autostart = "2.5.0"
 tauri-plugin-single-instance = "2.3.0"
 tauri-plugin-log = "2.6.0"
 tauri-plugin-dialog = "2.3.0"
-tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2.1.11"
 
 tokio = { workspace = true, features = ["macros"] }
@@ -82,6 +81,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 [target.'cfg(target_os = "macos")'.dependencies]
 
