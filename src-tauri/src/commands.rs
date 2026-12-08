@@ -508,6 +508,11 @@ pub fn get_capture_targets() -> crate::manual::Targets {
 }
 
 #[tauri::command]
+pub fn get_tft_status() -> crate::tft::TftStatus {
+    crate::tft::status()
+}
+
+#[tauri::command]
 pub fn overlay_release_focus() {
     crate::status_overlay::restore_focus();
 }

@@ -601,7 +601,8 @@ export class Player {
         const text = byId("hl-text");
         const action = byId<HTMLButtonElement>("hl-action");
         const folderButton = byId("hl-folder");
-        byId("hl-section").hidden = !recording || recording.kind === "clip" || isTft(this.metadata);
+        byId("hl-section").hidden =
+            !recording || recording.kind === "clip" || (isTft(this.metadata) && (this.metadata?.highlights?.length ?? 0) === 0);
         if (!recording) return;
 
         if (recording.kind === "discord") {

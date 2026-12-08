@@ -53,7 +53,7 @@ jobs:
           $label = $lines[0].Trim()
           $about = ($lines | Select-Object -Skip 1) -join "`n"
           $bugfix = "$env:COMMIT_MSG" -match '\[bugfix\]'
-          $kind = if ($bugfix) { "前の版の不具合を直した版です。古い版は削除しました。" } else { "1つ前の版も下に残しています。" }
+          $kind = if ($bugfix) { "前の版の不具合を直した版です。不具合のあった版は削除しました。" } else { "1つ前の版も下に残しています。" }
           $body = @(
             "## $label（$date）"
             ""
@@ -66,7 +66,8 @@ jobs:
           Set-Content -Path notes.md -Value $body -Encoding utf8
           gh release create $tag LoLRecorder-setup.exe --target "${{ github.sha }}" --title "LoL Recorder build ${{ github.run_number }}（$label）" --notes-file notes.md --latest
           $others = gh release list --limit 100 --json tagName,createdAt --jq "sort_by(.createdAt) | reverse | .[].tagName" | Where-Object { $_ -ne $tag }
-          $keep = if ($bugfix) { 0 } else { 1 }
-          $others | Select-Object -Skip $keep | ForEach-Object {
-            gh release delete $_ --cleanup-tag --yes
+          $others = @($others)
+          for ($i = 0; $i -lt $others.Count; $i++) {
+            $remove = if ($bugfix) { $i -ne 1 } else { $i -ge 1 }
+            if ($remove) { gh release delete $others[$i] --cleanup-tag --yes }
           }

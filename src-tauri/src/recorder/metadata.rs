@@ -144,23 +144,7 @@ async fn build_tft(
             is_ranked: false,
         },
     };
-    let stats = Stats {
-        kills: 0,
-        deaths: 0,
-        assists: 0,
-        largest_multi_kill: 0,
-        neutral_minions_killed: 0,
-        neutral_minions_killed_enemy_jungle: 0,
-        neutral_minions_killed_team_jungle: 0,
-        total_minions_killed: 0,
-        vision_score: 0.0,
-        vision_wards_bought_in_game: 0,
-        wards_placed: 0,
-        wards_killed: 0,
-        game_ended_in_early_surrender: false,
-        game_ended_in_surrender: false,
-        win: tft_won(&tft),
-    };
+    let stats = tft_stats(&tft);
     Ok(GameMetadata {
         favorite: false,
         match_id,
@@ -176,6 +160,26 @@ async fn build_tft(
         events: vec![],
         tft: Some(tft),
     })
+}
+
+pub fn tft_stats(tft: &TftResult) -> Stats {
+    Stats {
+        kills: 0,
+        deaths: 0,
+        assists: 0,
+        largest_multi_kill: 0,
+        neutral_minions_killed: 0,
+        neutral_minions_killed_enemy_jungle: 0,
+        neutral_minions_killed_team_jungle: 0,
+        total_minions_killed: 0,
+        vision_score: 0.0,
+        vision_wards_bought_in_game: 0,
+        wards_placed: 0,
+        wards_killed: 0,
+        game_ended_in_early_surrender: false,
+        game_ended_in_surrender: false,
+        win: tft_won(tft),
+    }
 }
 
 async fn collect_tft(

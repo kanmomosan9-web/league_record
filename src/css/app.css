@@ -1690,3 +1690,10 @@ select {
 .champ-icon.tft.size-72 {
     font-size: 22px;
 }
+
+.tft-check {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 0 8px;
+}
