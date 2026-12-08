@@ -43,14 +43,30 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
           Copy-Item $setup.FullName LoLRecorder-setup.exe
           $tag = "build-${{ github.run_number }}"
           $date = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date), "Tokyo Standard Time").ToString("yyyy/MM/dd")
-          $notes = "$date の最新版です。下の Assets にある LoLRecorder-setup.exe をダウンロードして実行してください。すでに入っている場合は上書きでインストールされ、録画と設定はそのまま残ります。"
-          gh release create $tag LoLRecorder-setup.exe --target "${{ github.sha }}" --title "LoL Recorder ($date, build ${{ github.run_number }})" --notes $notes --latest
-          $old = gh release list --limit 100 --json tagName --jq ".[].tagName" | Where-Object { $_ -ne $tag }
-          foreach ($release in $old) {
-            gh release delete $release --cleanup-tag --yes
+          $lines = Get-Content .github/release-label.txt -Encoding utf8
+          $label = $lines[0].Trim()
+          $about = ($lines | Select-Object -Skip 1) -join "`n"
+          $bugfix = "$env:COMMIT_MSG" -match '\[bugfix\]'
+          $kind = if ($bugfix) { "前の版の不具合を直した版です。古い版は削除しました。" } else { "1つ前の版も下に残しています。" }
+          $body = @(
+            "## $label（$date）"
+            ""
+            $about
+            ""
+            $kind
+            ""
+            "下の Assets にある LoLRecorder-setup.exe をダウンロードして実行してください。すでに入っている場合は上書きでインストールされ、録画と設定はそのまま残ります。"
+          ) -join "`n"
+          Set-Content -Path notes.md -Value $body -Encoding utf8
+          gh release create $tag LoLRecorder-setup.exe --target "${{ github.sha }}" --title "LoL Recorder build ${{ github.run_number }}（$label）" --notes-file notes.md --latest
+          $others = gh release list --limit 100 --json tagName,createdAt --jq "sort_by(.createdAt) | reverse | .[].tagName" | Where-Object { $_ -ne $tag }
+          $keep = if ($bugfix) { 0 } else { 1 }
+          $others | Select-Object -Skip $keep | ForEach-Object {
+            gh release delete $_ --cleanup-tag --yes
           }
