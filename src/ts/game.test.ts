@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { GameEvent, GameMetadata, MarkerFlags } from "./bindings";
 import { formatTime } from "./dom";
-import { detailLabel, kindEnabled, outcomeLabel, queueName, result, scoreLabel, timeline, toggleKind, videoFolder, videoName } from "./game";
+import { kindEnabled, queueName, result, timeline, toggleKind, videoFolder, videoName } from "./game";
 
 const ME = 3;
 
@@ -124,22 +124,6 @@ describe("helpers", () => {
         expect(result({ ...base, stats: { ...base.stats, win: false } })).toBe("loss");
         expect(result({ ...base, stats: { ...base.stats, gameEndedInEarlySurrender: true } })).toBe("remake");
         expect(result(null)).toBeNull();
-    });
-
-    test("tft games show placement instead of kills", () => {
-        const base = metadata([]);
-        const tft = { ...base, championName: "TFT", championId: null, tft: { placement: 3, level: 8, players: 8 } };
-        expect(result(tft)).toBe("win");
-        expect(outcomeLabel(tft)).toBe("3位");
-        expect(scoreLabel(tft)).toBe("3位");
-        expect(detailLabel(tft)).toBe("3位（8人中） · レベル 8");
-        const sixth = { ...tft, stats: { ...tft.stats, win: false }, tft: { placement: 6, level: 7, players: 8 } };
-        expect(result(sixth)).toBe("loss");
-        const unknown = { ...tft, tft: { placement: null, level: null, players: null } };
-        expect(result(unknown)).toBeNull();
-        expect(scoreLabel(unknown)).toBe("TFT");
-        expect(detailLabel(unknown)).toBe("順位データなし");
-        expect(outcomeLabel(base)).toBe("勝利");
     });
 
     test("queue names for practice tool and custom games", () => {

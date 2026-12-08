@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 
-import { commands, type Settings, type StdResolution, type TftStatus } from "./bindings";
+import { commands, type Settings, type StdResolution } from "./bindings";
 import { byId, el } from "./dom";
 
 const BROWSERS: [string, string][] = [
@@ -65,38 +65,7 @@ export class SettingsView {
             this.section("ショートカットキー", this.hotkeyFields(settings)),
             this.section("ハイライト", this.highlightFields(settings)),
             this.section("容量と起動", this.storageFields(settings)),
-            this.section("TFT", this.tftFields()),
         );
-    }
-
-    private tftFields(): HTMLElement[] {
-        const result = el("div", { class: "tft-check muted small" });
-        const button = el("button", { type: "button", class: "btn", text: "確認する" });
-        let timer: number | undefined;
-        const refresh = async (): Promise<void> => {
-            const lines = tftLines(await commands.getTftStatus());
-            result.replaceChildren(...lines.map((line) => el("div", { text: line })));
-        };
-        button.addEventListener("click", () => {
-            void refresh();
-            window.clearInterval(timer);
-            let count = 0;
-            timer = window.setInterval(() => {
-                count += 1;
-                if (count > 30 || !result.isConnected) {
-                    window.clearInterval(timer);
-                    return;
-                }
-                void refresh();
-            }, 2000);
-        });
-        return [
-            el("div", { class: "field" }, [
-                this.label("TFTとの接続を確かめる", "TFTを起動した状態で押してください。試合が始まると自動で録画し、終わると止めます"),
-                button,
-            ]),
-            result,
-        ];
     }
 
     private section(title: string, fields: (Field | null)[]): HTMLElement {
@@ -356,34 +325,6 @@ export class SettingsView {
             this.toggle("削除する前に確認する", settings.confirmDelete, (value) => this.update((s) => (s.confirmDelete = value))),
         ];
     }
-}
-
-const TFT_PHASES: Record<string, string> = {
-    None: "何もしていない",
-    Lobby: "ロビー",
-    Matchmaking: "マッチング中",
-    ReadyCheck: "マッチング成立",
-    ChampSelect: "試合の準備中",
-    GameStart: "試合開始",
-    InProgress: "試合中",
-    Reconnect: "再接続中",
-    WaitingForStats: "結果を待っています",
-    PreEndOfGame: "試合終了",
-    EndOfGame: "試合終了画面",
-};
-
-export function tftLines(status: TftStatus): string[] {
-    if (!status.running) return ["TFTが起動していません。TFTを起動してから、もう一度押してください。"];
-    const lines = [
-        `TFT：起動しています（ゲーム画面${status.window ? "あり" : "なし"}）`,
-        `つなぎ方：${status.source ?? "見つかりません"}`,
-        `TFTとの接続：${status.api}`,
-        `今の状態：${status.phase ? (TFT_PHASES[status.phase] ?? status.phase) : "分かりません"}`,
-        `録画：${status.recording ? "録画中" : "していません"}`,
-    ];
-    if (status.lastResult) lines.push(`最後の動き：${status.lastResult}`);
-    if (status.notes.length > 0) lines.push("――調べた内容――", ...status.notes);
-    return lines;
 }
 
 function qualityText(value: number): string {

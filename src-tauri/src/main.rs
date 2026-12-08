@@ -16,7 +16,6 @@ mod recorder;
 mod reveal;
 mod state;
 mod status_overlay;
-mod tft;
 mod trash;
 mod util;
 
@@ -82,14 +81,9 @@ fn main() {
             commands::restore_from_trash,
             commands::delete_from_trash,
             commands::empty_trash,
-            commands::compress_for_discord,
-            commands::get_tft_status
+            commands::compress_for_discord
         ])
-        .setup(|app| {
-            app.app_handle().setup().map_err(Box::<dyn std::error::Error>::from)?;
-            tft::spawn(app.app_handle().clone());
-            Ok(())
-        })
+        .setup(|app| app.app_handle().setup().map_err(anyhow::Error::into))
         .build(tauri::generate_context!());
 
     match app {

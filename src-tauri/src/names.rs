@@ -83,17 +83,6 @@ pub fn champion_name(app_handle: &AppHandle, metadata: &GameMetadata) -> String 
     map.get(&id).cloned().unwrap_or_else(fallback)
 }
 
-pub fn ordinal(n: i64) -> String {
-    let suffix = match (n % 10, n % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
-    };
-    format!("{n}{suffix}")
-}
-
 pub fn queue_name(id: i64, ranked: bool) -> String {
     let name = match id {
         -1 | 3140 | 3100 => "Practice Tool",
@@ -113,12 +102,6 @@ pub fn queue_name(id: i64, ranked: bool) -> String {
         1700 | 1710 => "Arena",
         2300 => "Brawl",
         2400 => "ARAM Mayhem",
-        1090 => "Normal TFT",
-        1100 => "Ranked TFT",
-        1130 => "Hyper Roll",
-        1160 => "Double Up",
-        1110 | 1111 => "TFT Tutorial",
-        1150 | 1170 | 1180 | 1190 | 1210 | 1220 | 6000 | 6100 => "TFT",
         _ if ranked => "Ranked",
         _ => "",
     };
@@ -131,16 +114,7 @@ pub fn queue_name(id: i64, ranked: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ordinal, parse_champions, queue_name};
-
-    #[test]
-    fn writes_placements_in_english() {
-        assert_eq!(ordinal(1), "1st");
-        assert_eq!(ordinal(2), "2nd");
-        assert_eq!(ordinal(3), "3rd");
-        assert_eq!(ordinal(4), "4th");
-        assert_eq!(ordinal(8), "8th");
-    }
+    use super::{parse_champions, queue_name};
 
     #[test]
     fn reads_english_names_by_champion_key() {
@@ -162,7 +136,5 @@ mod tests {
         assert_eq!(queue_name(0, false), "Custom");
         assert_eq!(queue_name(9999, true), "Ranked");
         assert_eq!(queue_name(9999, false), "Queue 9999");
-        assert_eq!(queue_name(1100, true), "Ranked TFT");
-        assert_eq!(queue_name(1160, false), "Double Up");
     }
 }

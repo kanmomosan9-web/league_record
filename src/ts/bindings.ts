@@ -18,18 +18,6 @@ export type MarkerFlags = {
 
 export type MatchId = { gameId: number; platformId: string };
 export type Queue = { id: number; name: string; isRanked: boolean };
-export type TftStatus = {
-    running: boolean;
-    window: boolean;
-    source: string | null;
-    api: string;
-    phase: string | null;
-    gameId: number | null;
-    recording: boolean;
-    lastResult: string | null;
-    notes: string[];
-};
-export type TftResult = { placement: number | null; level: number | null; players: number | null };
 export type Player = { gameName: string; tagLine: string; summonerId?: number | null };
 export type Position = { x: number; y: number };
 export type Team = "BLUE" | "RED";
@@ -105,7 +93,6 @@ export type GameMetadata = {
     stats: Stats;
     participantId: number;
     events: GameEvent[];
-    tft?: TftResult | null;
 };
 
 export type Deferred = {
@@ -244,5 +231,4 @@ export const commands = {
     deleteFromTrash: (id: string) => invoke<boolean>("delete_from_trash", { id }),
     emptyTrash: () => invoke<boolean>("empty_trash"),
     compressForDiscord: (videoId: string, muted: number[]) => invoke<string>("compress_for_discord", { videoId, muted }),
-    getTftStatus: () => invoke<TftStatus>("get_tft_status"),
 };

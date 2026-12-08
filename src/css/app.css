@@ -1671,29 +1671,3 @@ select {
 .video-box:has(.compress-overlay:not([hidden])) .big-play {
     display: none;
 }
-
-.champ-icon.tft {
-    background: #1e3a5f;
-    color: #ffd27a;
-    font-size: 0.42em;
-    letter-spacing: 0.5px;
-}
-
-.champ-icon.tft.size-26 {
-    font-size: 9px;
-}
-
-.champ-icon.tft.size-40 {
-    font-size: 13px;
-}
-
-.champ-icon.tft.size-72 {
-    font-size: 22px;
-}
-
-.tft-check {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 4px 0 8px;
-}

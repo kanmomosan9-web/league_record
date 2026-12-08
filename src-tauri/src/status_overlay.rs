@@ -125,7 +125,7 @@ fn poll_hotkeys(app_handle: &AppHandle) {
         std::thread::sleep(POLL_INTERVAL);
         ticks = ticks.wrapping_add(1);
         if ticks % 20 == 0 {
-            in_game = crate::recorder::get_lol_window().is_some() || crate::tft::status().window;
+            in_game = crate::recorder::get_lol_window().is_some();
             if !in_game {
                 close(app_handle);
             }

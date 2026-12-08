@@ -68,9 +68,6 @@ pub fn default_target() -> Target {
     if get_lol_window().is_some() {
         return Target::Game;
     }
-    if let Some((hwnd, title)) = find_window(crate::tft::GAME_EXE) {
-        return Target::Window { hwnd, title };
-    }
     if let Some(target) = LAST_TARGET.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return target;
     }
@@ -104,18 +101,6 @@ fn file_label(target: &Target) -> String {
 }
 
 pub fn start(app_handle: &AppHandle, target: Target) -> Result<PathBuf> {
-    start_titled(app_handle, target, None)
-}
-
-pub fn current_output() -> Option<PathBuf> {
-    SESSION
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|session| session.output.clone())
-}
-
-pub fn start_titled(app_handle: &AppHandle, target: Target, title: Option<String>) -> Result<PathBuf> {
     if is_active() || app_handle.state::<CurrentlyRecording>().get().is_some() {
         bail!("already recording");
     }
@@ -152,13 +137,11 @@ pub fn start_titled(app_handle: &AppHandle, target: Target, title: Option<String
     };
 
     let folder = settings.get_recordings_path();
-    let title = title.unwrap_or_else(|| {
-        format!(
-            "Manual - {} - {}",
-            file_label(&target),
-            chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
-        )
-    });
+    let title = format!(
+        "Manual - {} - {}",
+        file_label(&target),
+        chrono::Local::now().format("%Y-%m-%d %H-%M-%S")
+    );
     let output = crate::postprocess::unique_video_path(&folder, &title);
     let tracks = RecordingTask::audio_tracks(&settings, desktop);
     let track_names = tracks.1.clone();
@@ -189,14 +172,6 @@ pub fn start_titled(app_handle: &AppHandle, target: Target, title: Option<String
 }
 
 pub fn stop(app_handle: &AppHandle) -> Option<PathBuf> {
-    let output = stop_without_postprocess(app_handle)?;
-    let app = app_handle.clone();
-    let video = output.clone();
-    std::thread::spawn(move || crate::postprocess::after_game(&app, &video));
-    Some(output)
-}
-
-pub fn stop_without_postprocess(app_handle: &AppHandle) -> Option<PathBuf> {
     let session = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take()?;
     let Session { mut recorder, output } = session;
     let stopped = recorder.stop_recording();
@@ -208,14 +183,11 @@ pub fn stop_without_postprocess(app_handle: &AppHandle) -> Option<PathBuf> {
     if let Err(e) = app_handle.send_event(AppEvent::RecordingsChanged { payload: () }) {
         log::error!("failed to send event: {e}");
     }
-    Some(output)
-}
 
-pub fn find_window(exe: &str) -> Option<(isize, String)> {
-    windows()
-        .into_iter()
-        .find(|window| window.exe.eq_ignore_ascii_case(exe))
-        .map(|window| (window.hwnd, window.title))
+    let app = app_handle.clone();
+    let video = output.clone();
+    std::thread::spawn(move || crate::postprocess::after_game(&app, &video));
+    Some(output)
 }
 
 fn monitors() -> Vec<MonitorInfo> {
