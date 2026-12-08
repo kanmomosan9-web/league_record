@@ -8,6 +8,8 @@ import {
     displayTitle,
     gameMetadata,
     isFavorite,
+    outcomeLabel,
+    scoreLabel,
     KIND_TITLES,
     queueName,
     result,
@@ -347,7 +349,7 @@ export class Library {
                 outcome
                     ? el("span", {
                           class: `pill ${outcome === "win" ? "win" : outcome === "loss" ? "loss" : "none"}`,
-                          text: RESULT_LABELS[outcome],
+                          text: outcomeLabel(metadata) ?? RESULT_LABELS[outcome],
                       })
                     : null,
                 recording.kind === "game" && recording.hasHighlight ? el("span", { class: "hl-badge", text: "ハイライトあり" }) : null,
@@ -356,7 +358,7 @@ export class Library {
                 metadata
                     ? el("span", { class: "thumb-champ" }, [
                           championIcon(metadata, metadata.championName, "size-26"),
-                          `${metadata.stats.kills}/${metadata.stats.deaths}/${metadata.stats.assists}`,
+                          scoreLabel(metadata),
                       ])
                     : el("span"),
                 el("span", { class: "duration" }),

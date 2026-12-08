@@ -109,6 +109,15 @@ fn sanitize_file_name(name: &str) -> String {
 }
 
 pub fn video_title(app_handle: &AppHandle, kind: &str, metadata: &GameMetadata) -> String {
+    let queue = crate::names::queue_name(i64::from(metadata.queue.id), metadata.queue.is_ranked);
+    if let Some(tft) = &metadata.tft {
+        let queue = if queue.starts_with("Queue ") { String::from("TFT") } else { queue };
+        let title = match tft.placement {
+            Some(placement) => format!("{kind} - TFT - {} - {queue}", crate::names::ordinal(placement)),
+            None => format!("{kind} - TFT - {queue}"),
+        };
+        return sanitize_file_name(&title);
+    }
     let stats = &metadata.stats;
     sanitize_file_name(&format!(
         "{kind} - {} - {}_{}_{} - {}",

@@ -48,6 +48,17 @@ pub struct GameMetadata {
     pub stats: lcu::Stats,
     pub participant_id: ParticipantId,
     pub events: Vec<GameEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tft: Option<TftResult>,
+}
+
+#[cfg_attr(test, derive(specta::Type))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TftResult {
+    pub placement: Option<i64>,
+    pub level: Option<i64>,
+    pub players: Option<i64>,
 }
 
 #[cfg_attr(test, derive(specta::Type))]

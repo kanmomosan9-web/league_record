@@ -133,8 +133,13 @@ export function isFavorite(file: MetadataFile | null): boolean {
 
 export type Result = "win" | "loss" | "remake" | null;
 
+export function isTft(metadata: GameMetadata | null): boolean {
+    return Boolean(metadata?.tft);
+}
+
 export function result(metadata: GameMetadata | null): Result {
     if (!metadata) return null;
+    if (metadata.tft) return metadata.tft.placement === null ? null : metadata.stats.win ? "win" : "loss";
     if (metadata.stats.gameEndedInEarlySurrender) return "remake";
     return metadata.stats.win ? "win" : "loss";
 }
@@ -144,6 +149,27 @@ export const RESULT_LABELS: Record<Exclude<Result, null>, string> = {
     loss: "敗北",
     remake: "リメイク",
 };
+
+export function outcomeLabel(metadata: GameMetadata | null): string | null {
+    const outcome = result(metadata);
+    if (!outcome) return null;
+    const placement = metadata?.tft?.placement;
+    return placement !== null && placement !== undefined ? `${placement}位` : RESULT_LABELS[outcome];
+}
+
+export function scoreLabel(metadata: GameMetadata): string {
+    if (metadata.tft) return metadata.tft.placement !== null ? `${metadata.tft.placement}位` : "TFT";
+    return `${metadata.stats.kills}/${metadata.stats.deaths}/${metadata.stats.assists}`;
+}
+
+export function detailLabel(metadata: GameMetadata): string {
+    const tft = metadata.tft;
+    if (!tft) return `${metadata.stats.kills} / ${metadata.stats.deaths} / ${metadata.stats.assists}`;
+    const parts = [];
+    if (tft.placement !== null) parts.push(tft.players ? `${tft.placement}位（${tft.players}人中）` : `${tft.placement}位`);
+    if (tft.level !== null) parts.push(`レベル ${tft.level}`);
+    return parts.length > 0 ? parts.join(" · ") : "順位データなし";
+}
 
 export function videoFolder(videoId: string): string {
     const slash = videoId.lastIndexOf("/");
@@ -177,15 +203,16 @@ export function queueName(metadata: GameMetadata): string {
         case -1:
             return "練習ツール";
         case 0:
-            return "カスタム";
+            return metadata.tft ? "TFT カスタム" : "カスタム";
         default:
-            return metadata.queue.name;
+            return metadata.queue.name || (metadata.tft ? "TFT" : `キュー ${metadata.queue.id}`);
     }
 }
 
 const ICON_BASE = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/champion-icons";
 
 export function championIcon(metadata: GameMetadata | null, fallback: string, sizeClass: string): HTMLElement {
+    if (metadata?.tft) return el("span", { class: `champ-icon tft ${sizeClass}`, text: "TFT" });
     const name = metadata?.championName ?? fallback;
     const holder = el("span", { class: `champ-icon ${sizeClass}`, text: metadata ? name.slice(0, 1) : "?" });
     const id = metadata?.championId;

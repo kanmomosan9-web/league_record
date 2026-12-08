@@ -18,6 +18,7 @@ export type MarkerFlags = {
 
 export type MatchId = { gameId: number; platformId: string };
 export type Queue = { id: number; name: string; isRanked: boolean };
+export type TftResult = { placement: number | null; level: number | null; players: number | null };
 export type Player = { gameName: string; tagLine: string; summonerId?: number | null };
 export type Position = { x: number; y: number };
 export type Team = "BLUE" | "RED";
@@ -93,6 +94,7 @@ export type GameMetadata = {
     stats: Stats;
     participantId: number;
     events: GameEvent[];
+    tft?: TftResult | null;
 };
 
 export type Deferred = {

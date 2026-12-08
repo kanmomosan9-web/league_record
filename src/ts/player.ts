@@ -6,13 +6,16 @@ import { commands, type GameMetadata, type MarkerFlags, type Recording } from ".
 import { byId, clockLabel, dateLabel, el, formatTime, icon, ICONS } from "./dom";
 import {
     championIcon,
+    detailLabel,
     displayTitle,
     gameMetadata,
     isFavorite,
+    isTft,
     KIND_LABELS,
     KIND_TITLES,
     kindEnabled,
     type Kind,
+    outcomeLabel,
     queueName,
     result,
     RESULT_LABELS,
@@ -476,13 +479,14 @@ export class Player {
         if (!recording) return;
         const metadata = this.metadata;
         byId("p-icon").replaceChildren(championIcon(metadata, displayTitle(recording), "size-40"));
+        byId("kinds-panel").hidden = isTft(metadata);
         const outcome = result(metadata);
         const name = byId("p-name");
         name.replaceChildren(videoName(recording.videoId));
         if (outcome) {
             name.append(
                 "　",
-                el("span", { class: outcome === "win" ? "win-text" : "loss-text", text: RESULT_LABELS[outcome] }),
+                el("span", { class: outcome === "win" ? "win-text" : "loss-text", text: outcomeLabel(metadata) ?? RESULT_LABELS[outcome] }),
             );
         }
         const parts = metadata
@@ -490,7 +494,7 @@ export class Player {
                   KIND_TITLES[recording.kind],
                   metadata.championName,
                   queueName(metadata),
-                  `${metadata.stats.kills} / ${metadata.stats.deaths} / ${metadata.stats.assists}`,
+                  detailLabel(metadata),
               ]
             : [KIND_TITLES[recording.kind], "試合データなし"];
         parts.push(`${dateLabel(recording.recordedAt)} ${clockLabel(recording.recordedAt)}`);
@@ -568,7 +572,11 @@ export class Player {
             container.replaceChildren(
                 el("p", {
                     class: "muted small",
-                    text: this.metadata ? "表示するイベントがありません" : "試合データがないため、イベントは表示できません",
+                    text: this.metadata?.tft
+                        ? "TFTの試合には、自動の印は付きません"
+                        : this.metadata
+                          ? "表示するイベントがありません"
+                          : "試合データがないため、イベントは表示できません",
                 }),
             );
         } else {
@@ -593,7 +601,7 @@ export class Player {
         const text = byId("hl-text");
         const action = byId<HTMLButtonElement>("hl-action");
         const folderButton = byId("hl-folder");
-        byId("hl-section").hidden = !recording || recording.kind === "clip";
+        byId("hl-section").hidden = !recording || recording.kind === "clip" || isTft(this.metadata);
         if (!recording) return;
 
         if (recording.kind === "discord") {
