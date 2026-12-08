@@ -203,6 +203,7 @@ async fn from_riot_client(notes: &mut Vec<String>) -> Option<Credentials> {
             "{product} の起動情報：{}",
             if flags.is_empty() { String::from("接続情報なし") } else { flags.join(" ") }
         ));
+        notes.push(format!("{product} の起動の詳細：{}", describe(entry)));
         if credentials.is_some() {
             return credentials;
         }
@@ -292,20 +293,142 @@ pub fn find_game_status(value: &Value) -> Option<String> {
     }
 }
 
+pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn is_secret(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["token", "auth", "password", "secret", "cookie", "puuid", "name", "tag", "private"]
+        .iter()
+        .any(|word| key.contains(word))
+        || key == "pid"
+        || key == "id"
+}
+
+pub fn describe(value: &Value) -> String {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter(|(key, _)| !is_secret(key) && key.as_str() != "launchConfiguration")
+            .map(|(key, value)| match value {
+                Value::String(text) => format!("{key}={}", text.chars().take(30).collect::<String>()),
+                Value::Number(number) => format!("{key}={number}"),
+                Value::Bool(flag) => format!("{key}={flag}"),
+                Value::Null => format!("{key}=null"),
+                Value::Object(_) => format!("{key}{{…}}"),
+                Value::Array(list) => format!("{key}[{}]", list.len()),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string().chars().take(60).collect(),
+    }
+}
+
+pub fn presence_status(presence: &Value) -> Option<String> {
+    if let Some(status) = find_game_status(presence) {
+        return Some(status);
+    }
+    let private = presence.get("private").and_then(Value::as_str)?;
+    let decoded = decode_base64(private)?;
+    let inner: Value = serde_json::from_slice(&decoded).ok()?;
+    find_game_status(&inner).or_else(|| {
+        ["sessionLoopState", "partyState", "state", "phase"]
+            .iter()
+            .find_map(|key| find_key(&inner, key))
+    })
+}
+
+fn find_key(value: &Value, wanted: &str) -> Option<String> {
+    match value {
+        Value::Object(map) => map
+            .get(wanted)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| map.values().find_map(|v| find_key(v, wanted))),
+        Value::Array(list) => list.iter().find_map(|v| find_key(v, wanted)),
+        _ => None,
+    }
+}
+
 async fn presence_phase(notes: &mut Vec<String>) -> Option<String> {
-    let riot = riot_local_auth::riot::try_get_credentials().ok()?;
-    let me = LcuRestClient::from(&riot).get::<Value>("/chat/v1/me").await.ok()?;
-    let product = me.get("product").and_then(Value::as_str).unwrap_or_default().to_string();
-    let status = find_game_status(&me);
-    notes.push(format!(
-        "Riot Clientの状態表示：{} / {}",
-        if product.is_empty() { "-" } else { &product },
-        status.as_deref().unwrap_or("状態なし")
-    ));
+    let Ok(riot) = riot_local_auth::riot::try_get_credentials() else {
+        notes.push(String::from("状態表示：Riot Clientが見つかりません"));
+        return None;
+    };
+    let rc = LcuRestClient::from(&riot);
+    let me = match rc.get::<Value>("/chat/v1/me").await {
+        Ok(me) => me,
+        Err(e) => {
+            notes.push(format!("状態表示（自分）：読めません（{e}）"));
+            Value::Null
+        }
+    };
+    let mut product = me.get("product").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut status = presence_status(&me);
+    if !me.is_null() {
+        notes.push(format!(
+            "状態表示（自分）：product={} / status={} / {}",
+            if product.is_empty() { "-" } else { &product },
+            status.as_deref().unwrap_or("なし"),
+            describe(&me)
+        ));
+    }
+    let puuid = me.get("puuid").and_then(Value::as_str).map(str::to_owned);
+    match rc.get::<Value>("/chat/v4/presences").await {
+        Ok(list) => {
+            let mine = list
+                .get("presences")
+                .and_then(Value::as_array)
+                .and_then(|all| {
+                    all.iter()
+                        .find(|p| puuid.is_some() && p.get("puuid").and_then(Value::as_str) == puuid.as_deref())
+                })
+                .cloned();
+            match mine {
+                Some(presence) => {
+                    let p_product = presence.get("product").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let p_status = presence_status(&presence);
+                    notes.push(format!(
+                        "状態表示（一覧）：product={} / status={}",
+                        if p_product.is_empty() { "-" } else { &p_product },
+                        p_status.as_deref().unwrap_or("なし")
+                    ));
+                    if status.is_none() {
+                        status = p_status;
+                        product = p_product;
+                    }
+                }
+                None => notes.push(String::from("状態表示（一覧）：自分が見つかりません")),
+            }
+        }
+        Err(e) => notes.push(format!("状態表示（一覧）：読めません（{e}）")),
+    }
     if !is_tft_product(&product) {
         return None;
     }
-    status.map(|s| if s.eq_ignore_ascii_case("inGame") { String::from("InProgress") } else { s })
+    status.map(|s| if s.eq_ignore_ascii_case("inGame") || s.eq_ignore_ascii_case("INGAME") { String::from("InProgress") } else { s })
 }
 
 pub fn phase_of(session: &Value) -> Option<String> {
@@ -584,7 +707,7 @@ pub fn queue_from(queue: Option<&Value>) -> Queue {
 mod tests {
     use serde_json::json;
 
-    use super::{credentials_from_args, find_game_status, game_id_of, is_in_game, lockfile_near, phase_of, queue_from};
+    use super::{credentials_from_args, decode_base64, describe, find_game_status, presence_status, game_id_of, is_in_game, lockfile_near, phase_of, queue_from};
 
     #[test]
     fn reads_connection_flags() {
@@ -596,6 +719,22 @@ mod tests {
         let (none, flags) = credentials_from_args(["--locale=ja_JP"]);
         assert!(none.is_none());
         assert!(flags.is_empty());
+    }
+
+    #[test]
+    fn reads_private_presence() {
+        assert_eq!(decode_base64("eyJhIjoxfQ==").unwrap(), br#"{"a":1}"#.to_vec());
+        let presence = json!({ "product": "tft", "private": "eyJnYW1lU3RhdHVzIjoiaW5HYW1lIn0=" });
+        assert_eq!(presence_status(&presence).as_deref(), Some("inGame"));
+    }
+
+    #[test]
+    fn hides_secrets_when_describing() {
+        let text = describe(&json!({ "phase": "Gameplay", "launchConfiguration": { "arguments": ["--remoting-auth-token=x"] }, "authToken": "x", "version": 3 }));
+        assert!(text.contains("phase=Gameplay"));
+        assert!(text.contains("version=3"));
+        assert!(!text.contains("auth"));
+        assert!(!text.contains("launchConfiguration"));
     }
 
     #[test]
