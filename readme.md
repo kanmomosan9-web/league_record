@@ -8,6 +8,12 @@ League of Legends 専用の、軽い自動録画アプリです。
 
 **[最新版をダウンロード](https://github.com/kanmomosan9-web/league_record/releases/latest/download/LoLRecorder-setup.exe)**
 
+
+
+https://github.com/user-attachments/assets/d7c9da85-1641-406d-84c8-f50250b996c7
+
+
+
 ![Insights Capture と LoL Recorder の比較](docs/benchmark.png)
 
 ## 機能
