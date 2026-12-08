@@ -132,8 +132,27 @@
 
                 <div class="player-layout">
                     <div class="player-main">
+                        <div id="p-banner" class="done-banner" hidden>
+                            <span class="done-icon">✓</span>
+                            <div class="done-text">
+                                <strong>Discord用の動画ができました</strong>
+                                <span id="p-banner-detail" class="small"></span>
+                            </div>
+                            <button type="button" id="p-banner-folder" class="btn">フォルダで表示（Discordにドラッグ）</button>
+                            <button type="button" id="p-banner-close" class="toast-close" aria-label="閉じる">×</button>
+                        </div>
                         <div id="video-box" class="video-box">
                             <video id="video" preload="auto"></video>
+                            <div id="compress-overlay" class="compress-overlay" hidden>
+                                <div class="compress-card">
+                                    <div class="spinner" aria-hidden="true"></div>
+                                    <strong>Discord用に圧縮しています</strong>
+                                    <div class="compress-bar"><div id="compress-fill" class="compress-fill"></div></div>
+                                    <span id="compress-text" class="compress-percent">0%</span>
+                                    <span id="compress-sub" class="small"></span>
+                                    <span class="small muted-light">ほかの画面に移っても圧縮は続き、終わったら右下でお知らせします</span>
+                                </div>
+                            </div>
                             <div id="video-error" class="video-error" hidden></div>
                             <button type="button" id="big-play" class="big-play" aria-label="再生">
                                 <svg width="28" height="28" viewBox="0 0 24 24" fill="#0f1115" aria-hidden="true"><polygon points="7 4 20 12 7 20"></polygon></svg>
@@ -261,5 +280,6 @@
         <div id="modal" hidden>
             <div id="modal-box" role="dialog" aria-modal="true"></div>
         </div>
-    </body>
+            <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
 </html>

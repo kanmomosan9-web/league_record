@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { join } from "@tauri-apps/api/path";
 
 import { commands, type GameMetadata, type MarkerFlags, type Recording } from "./bindings";
@@ -22,6 +23,7 @@ import {
     videoName,
 } from "./game";
 import * as modal from "./modal";
+import { toast } from "./toast";
 import { clampRange, groupEvents, pickTickStep, ZOOM_SPANS } from "./timeline";
 
 const EVENT_LEAD = 2;
@@ -91,7 +93,7 @@ export class Player {
     private savedClip: string | null = null;
     private exported: string | null = null;
     private popHideTimer = 0;
-    private compressing = false;
+    private compressing: { videoId: string; muted: string[] } | null = null;
 
     constructor(private readonly handlers: PlayerHandlers) {
         const video = this.video;
@@ -149,6 +151,14 @@ export class Player {
         byId("p-delete").addEventListener("click", () => this.recording && this.handlers.remove(this.recording));
         byId("p-rename").addEventListener("click", () => this.recording && this.handlers.rename(this.recording));
         byId("p-discord").addEventListener("click", () => void this.compressForDiscord());
+        byId("p-banner-close").addEventListener("click", () => (byId("p-banner").hidden = true));
+        byId("p-banner-folder").addEventListener("click", () => {
+            if (this.recording) void this.showInFolder(this.recording.videoId);
+        });
+        void listen<{ videoId: string; percent: number; attempt: number }>("discord-progress", ({ payload }) => {
+            if (this.compressing?.videoId !== payload.videoId) return;
+            this.renderCompress(payload.percent, payload.attempt);
+        });
         byId("p-folder").addEventListener("click", () => {
             if (this.recording) void this.showInFolder(this.recording.videoId);
         });
@@ -234,6 +244,7 @@ export class Player {
             media.load();
         }
         this.recording = null;
+        byId("p-banner").hidden = true;
         this.previewing = false;
         this.savedClip = null;
         this.exported = null;
@@ -486,8 +497,9 @@ export class Player {
         if (recording.size > 0) parts.push(sizeLabel(recording.size));
         const discord = byId<HTMLButtonElement>("p-discord");
         discord.hidden = recording.kind === "discord";
-        discord.disabled = this.compressing;
+        discord.disabled = this.compressing !== null;
         discord.textContent = this.compressing ? "圧縮中…" : "Discord用に圧縮";
+        byId("compress-overlay").hidden = this.compressing?.videoId !== recording.videoId;
         byId("p-sub").textContent = parts.join(" · ");
         byId("p-fav").textContent = isFavorite(recording.metadata) ? "★ お気に入り" : "☆ お気に入り";
     }
@@ -658,28 +670,56 @@ export class Player {
         if (message) byId("hl-text").textContent = message;
     }
 
+    private renderCompress(percent: number, attempt: number): void {
+        byId("compress-fill").style.width = `${Math.max(2, percent)}%`;
+        byId("compress-text").textContent = `${percent}%`;
+        const muted = this.compressing?.muted ?? [];
+        const notes = [];
+        if (attempt > 1) notes.push(`20MBを少し超えたので、画質を下げて作り直しています（${attempt}回目）`);
+        if (muted.length > 0) notes.push(`ミュート中の音声（${muted.join("・")}）は入りません`);
+        byId("compress-sub").textContent = notes.join("　");
+    }
+
     private async compressForDiscord(): Promise<void> {
         const recording = this.recording;
         if (!recording || this.compressing) return;
-        this.compressing = true;
+        this.compressing = { videoId: recording.videoId, muted: this.mutedNames() };
         this.video.pause();
+        byId("p-banner").hidden = true;
         this.renderHeader();
-        this.showError(null);
-        const muted = this.mutedNames();
-        const note = byId("p-sub");
-        note.textContent = `20MB以下に圧縮しています…（動画の長さによって数十秒〜数分）${muted.length > 0 ? `　ミュート中の音声（${muted.join("・")}）は入りません` : ""}`;
+        this.renderCompress(0, 1);
+        const sourceSize = recording.size;
         try {
             const id = await commands.compressForDiscord(recording.videoId, this.mutedTracks());
-            this.compressing = false;
+            this.compressing = null;
             await this.handlers.reload();
-            this.handlers.open(id);
-        } catch (error) {
-            this.compressing = false;
-            if (this.recording?.videoId === recording.videoId) {
+            const name = videoName(id);
+            const stillHere = this.recording?.videoId === recording.videoId;
+            if (stillHere) {
+                this.handlers.open(id);
+                window.setTimeout(() => this.showDone(id, sourceSize), 400);
+            } else if (this.recording) {
                 this.renderHeader();
-                modal.message("圧縮できませんでした", String(error));
             }
+            toast("Discord用の動画ができました", name, "success", stillHere ? [] : [{ label: "開く", run: () => this.handlers.open(id) }]);
+        } catch (error) {
+            this.compressing = null;
+            if (this.recording) this.renderHeader();
+            toast("圧縮できませんでした", String(error), "error");
+            if (this.recording?.videoId === recording.videoId) modal.message("圧縮できませんでした", String(error));
         }
+    }
+
+    private showDone(videoId: string, sourceSize: number): void {
+        const recording = this.recording;
+        if (recording?.videoId !== videoId) return;
+        const sizes = sourceSize > 0 ? `${sizeLabel(recording.size)}（元の動画は ${sizeLabel(sourceSize)}）` : sizeLabel(recording.size);
+        byId("p-banner-detail").textContent = `${sizes}　このまま再生して確認できます`;
+        const banner = byId("p-banner");
+        banner.hidden = false;
+        banner.classList.remove("flash");
+        void banner.offsetWidth;
+        banner.classList.add("flash");
     }
 
     private mutedTracks(): number[] {

@@ -596,7 +596,20 @@ pub async fn compress_for_discord(video_id: String, muted: Vec<usize>, app_handl
     let Some(video) = resolve(&app_handle, &video_id) else {
         return Err(String::from("この動画は圧縮できません"));
     };
-    let output = async_runtime::spawn_blocking(move || postprocess::compress_for_discord(&app_handle, &video, &muted))
+    let output = async_runtime::spawn_blocking(move || {
+        let last = std::sync::Mutex::new((u32::MAX, -1i32));
+        let report = |ratio: f64, attempt: u32| {
+            let percent = (ratio * 100.0).floor() as i32;
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == (attempt, percent) {
+                return;
+            }
+            *last = (attempt, percent);
+            let payload = serde_json::json!({ "videoId": video_id, "percent": percent, "attempt": attempt });
+            _ = tauri::Emitter::emit(&app_handle, "discord-progress", payload);
+        };
+        postprocess::compress_for_discord(&app_handle, &video, &muted, &report)
+    })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| match e {

@@ -242,6 +242,31 @@ fn run(mut command: Command) -> Result<()> {
     Ok(())
 }
 
+pub fn progress_seconds(line: &str) -> Option<f64> {
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    value.trim().parse::<f64>().ok().map(|micros| micros / 1_000_000.0)
+}
+
+fn run_with_progress(mut command: Command, on_seconds: &dyn Fn(f64)) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    command.stdout(Stdio::piped());
+    let mut child = command.spawn().context("failed to start ffmpeg")?;
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+            if let Some(seconds) = progress_seconds(&line) {
+                on_seconds(seconds);
+            }
+        }
+    }
+    let output = child.wait_with_output().context("ffmpeg did not finish")?;
+    if !output.status.success() {
+        bail!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(())
+}
+
 pub fn audio_track_names(metadata: &MetadataFile) -> Vec<String> {
     match metadata {
         MetadataFile::Metadata(metadata) => metadata.audio_tracks.clone(),
@@ -489,7 +514,12 @@ impl From<std::io::Error> for DiscordError {
     }
 }
 
-pub fn compress_for_discord(app_handle: &AppHandle, video: &Path, muted: &[usize]) -> Result<PathBuf, DiscordError> {
+pub fn compress_for_discord(
+    app_handle: &AppHandle,
+    video: &Path,
+    muted: &[usize],
+    on_progress: &dyn Fn(f64, u32),
+) -> Result<PathBuf, DiscordError> {
     let duration = thumbnail(app_handle, video)?.duration;
     let metadata = action::get_recording_metadata(video, false).ok();
     let track_count = metadata.as_ref().map_or(0, |metadata| audio_track_names(metadata).len());
@@ -506,7 +536,8 @@ pub fn compress_for_discord(app_handle: &AppHandle, video: &Path, muted: &[usize
 
     let mut target = DISCORD_TARGET_BYTES;
     let mut encoders: Vec<&str> = DISCORD_ENCODERS.to_vec();
-    for _ in 0..4 {
+    for attempt in 1..=4u32 {
+        on_progress(0.0, attempt);
         let plan = discord_plan(duration, target).ok_or(DiscordError::TooLong)?;
         let mut last_error = None;
         let mut encoded = false;
@@ -514,6 +545,7 @@ pub fn compress_for_discord(app_handle: &AppHandle, video: &Path, muted: &[usize
             let kbps = plan.video_kbps;
             let mut command = ffmpeg(app_handle)?;
             command
+                .args(["-progress", "pipe:1", "-nostats"])
                 .arg("-i")
                 .arg(video)
                 .args(["-map", "0:v:0", "-c:v", encoder])
@@ -525,7 +557,8 @@ pub fn compress_for_discord(app_handle: &AppHandle, video: &Path, muted: &[usize
                 command.args(["-rc", "cbr", "-preset", "p5"]);
             }
             command.args(&audio).args(["-movflags", "+faststart"]).arg(&output);
-            match run(command) {
+            let report = |seconds: f64| on_progress((seconds / duration).clamp(0.0, 1.0), attempt);
+            match run_with_progress(command, &report) {
                 Ok(()) => {
                     encoded = true;
                     break;
@@ -746,7 +779,18 @@ pub fn after_game(app_handle: &AppHandle, video: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_args, discord_audio_args, discord_plan, parse_duration, remap, sanitize_file_name, segments, DiscordPlan};
+    use super::{
+        audio_args, discord_audio_args, discord_plan, parse_duration, progress_seconds, remap, sanitize_file_name,
+        segments, DiscordPlan,
+    };
+
+    #[test]
+    fn reads_progress_lines() {
+        assert_eq!(progress_seconds("out_time_us=12500000"), Some(12.5));
+        assert_eq!(progress_seconds("out_time_ms=3000000"), Some(3.0));
+        assert_eq!(progress_seconds("out_time_us=N/A"), None);
+        assert_eq!(progress_seconds("frame=10"), None);
+    }
 
     #[test]
     fn plans_bitrate_and_resolution_for_the_discord_limit() {
