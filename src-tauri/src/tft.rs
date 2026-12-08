@@ -23,12 +23,13 @@ const IN_GAME: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 pub struct TftStatus {
     pub running: bool,
     pub window: bool,
-    pub lockfile: bool,
+    pub source: Option<String>,
     pub api: String,
     pub phase: Option<String>,
     pub game_id: Option<i64>,
     pub recording: bool,
     pub last_result: Option<String>,
+    pub notes: Vec<String>,
 }
 
 static STATUS: Mutex<Option<TftStatus>> = Mutex::new(None);
@@ -50,10 +51,25 @@ struct Active {
     queue: Option<Value>,
     marks: Arc<Mutex<Vec<f64>>>,
     listener: tauri::EventId,
-    lockfile: PathBuf,
+    credentials: Option<Credentials>,
 }
 
+#[derive(Clone)]
+struct Found {
+    pid: u32,
+    at: Instant,
+    credentials: Option<Credentials>,
+    source: Option<String>,
+    notes: Vec<String>,
+}
+
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+
 fn process_path(exe: &str) -> Option<PathBuf> {
+    process(exe).map(|(_, path)| path)
+}
+
+fn process(exe: &str) -> Option<(u32, PathBuf)> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -85,7 +101,8 @@ fn process_path(exe: &str) -> Option<PathBuf> {
         _ = CloseHandle(snapshot);
     }
 
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid?) }.ok()?;
+    let pid = pid?;
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buffer = [0u16; 1024];
     let mut size = buffer.len() as u32;
     let result =
@@ -94,7 +111,7 @@ fn process_path(exe: &str) -> Option<PathBuf> {
         _ = CloseHandle(process);
     }
     result.ok()?;
-    Some(PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])))
+    Some((pid, PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize]))))
 }
 
 pub fn lockfile_near(exe: &Path) -> Option<PathBuf> {
@@ -112,10 +129,183 @@ fn find_lockfile() -> Option<PathBuf> {
         .find_map(|path| lockfile_near(&path))
 }
 
-fn client(lockfile: &Path) -> Result<LcuRestClient, String> {
-    let content = std::fs::read_to_string(lockfile).map_err(|e| format!("lockfileを読めません: {e}"))?;
-    let credentials = Credentials::try_from(content).map_err(|e| format!("lockfileの形式が違います: {e}"))?;
-    Ok(LcuRestClient::from(&credentials))
+pub fn credentials_from_args<'a>(args: impl IntoIterator<Item = &'a str>) -> (Option<Credentials>, Vec<&'static str>) {
+    let mut port = None;
+    let mut token = None;
+    let mut flags = Vec::new();
+    for arg in args {
+        for part in arg.split_whitespace() {
+            let part = part.trim_matches('"');
+            if let Some(value) = part.strip_prefix("--app-port=") {
+                port = value.parse::<u16>().ok();
+                flags.push("--app-port");
+            } else if let Some(value) = part.strip_prefix("--remoting-auth-token=") {
+                token = Some(value.to_string());
+                flags.push("--remoting-auth-token");
+            } else if part.starts_with("--riotclient-app-port=") {
+                flags.push("--riotclient-app-port");
+            } else if part.starts_with("--riotclient-auth-token=") {
+                flags.push("--riotclient-auth-token");
+            }
+        }
+    }
+    let credentials = match (port, token) {
+        (Some(port), Some(token)) => Some(Credentials { token, port }),
+        _ => None,
+    };
+    (credentials, flags)
+}
+
+fn is_tft_product(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    id.contains("tft") || id.contains("teamfight")
+}
+
+async fn from_riot_client(notes: &mut Vec<String>) -> Option<Credentials> {
+    let Ok(riot) = riot_local_auth::riot::try_get_credentials() else {
+        notes.push(String::from("Riot Client：見つかりません"));
+        return None;
+    };
+    let rc = LcuRestClient::from(&riot);
+    let sessions = match rc.get::<Value>("/product-session/v1/external-sessions").await {
+        Ok(sessions) => sessions,
+        Err(e) => {
+            notes.push(format!("Riot Client：接続できません（{e}）"));
+            return None;
+        }
+    };
+    let entries: Vec<&Value> = match &sessions {
+        Value::Object(map) => map.values().collect(),
+        Value::Array(list) => list.iter().collect(),
+        _ => vec![],
+    };
+    let products: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("productId").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    notes.push(format!(
+        "Riot Clientで動いているもの：{}",
+        if products.is_empty() { String::from("なし") } else { products.join(", ") }
+    ));
+    for entry in entries {
+        let product = entry.get("productId").and_then(Value::as_str).unwrap_or_default();
+        if !is_tft_product(product) {
+            continue;
+        }
+        let args: Vec<&str> = entry
+            .get("launchConfiguration")
+            .and_then(|c| c.get("arguments"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let (credentials, flags) = credentials_from_args(args);
+        notes.push(format!(
+            "{product} の起動情報：{}",
+            if flags.is_empty() { String::from("接続情報なし") } else { flags.join(" ") }
+        ));
+        if credentials.is_some() {
+            return credentials;
+        }
+    }
+    None
+}
+
+fn from_command_line(notes: &mut Vec<String>) -> Option<Credentials> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process -Filter \"Name like 'TFTClient%'\" | ForEach-Object { $_.CommandLine }",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (credentials, flags) = credentials_from_args(text.lines());
+    notes.push(format!(
+        "TFTの起動オプション：{}",
+        if flags.is_empty() { String::from("接続情報なし") } else { flags.join(" ") }
+    ));
+    credentials
+}
+
+async fn locate(pid: u32) -> Found {
+    let mut notes = Vec::new();
+    if let Some(path) = find_lockfile() {
+        let credentials = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|content| Credentials::try_from(content).ok());
+        if credentials.is_some() {
+            return Found { pid, at: Instant::now(), credentials, source: Some(String::from("TFTのlockfile")), notes };
+        }
+    }
+    notes.push(String::from("TFTのlockfile：見つかりません"));
+    if let Some(credentials) = from_riot_client(&mut notes).await {
+        return Found {
+            pid,
+            at: Instant::now(),
+            credentials: Some(credentials),
+            source: Some(String::from("Riot Client経由")),
+            notes,
+        };
+    }
+    if let Some(credentials) = from_command_line(&mut notes) {
+        return Found {
+            pid,
+            at: Instant::now(),
+            credentials: Some(credentials),
+            source: Some(String::from("TFTの起動オプション")),
+            notes,
+        };
+    }
+    Found { pid, at: Instant::now(), credentials: None, source: None, notes }
+}
+
+async fn current_found(pid: u32, retry: bool) -> Found {
+    let cached = FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(found) = cached {
+        let fresh = found.pid == pid && (found.credentials.is_some() || found.at.elapsed() < Duration::from_secs(120));
+        if fresh && !retry {
+            return found;
+        }
+    }
+    let found = locate(pid).await;
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
+    found
+}
+
+fn client(credentials: &Credentials) -> LcuRestClient {
+    LcuRestClient::from(credentials)
+}
+
+pub fn find_game_status(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => map
+            .get("gameStatus")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| map.values().find_map(find_game_status)),
+        Value::Array(list) => list.iter().find_map(find_game_status),
+        _ => None,
+    }
+}
+
+async fn presence_phase(notes: &mut Vec<String>) -> Option<String> {
+    let riot = riot_local_auth::riot::try_get_credentials().ok()?;
+    let me = LcuRestClient::from(&riot).get::<Value>("/chat/v1/me").await.ok()?;
+    let product = me.get("product").and_then(Value::as_str).unwrap_or_default().to_string();
+    let status = find_game_status(&me);
+    notes.push(format!(
+        "Riot Clientの状態表示：{} / {}",
+        if product.is_empty() { "-" } else { &product },
+        status.as_deref().unwrap_or("状態なし")
+    ));
+    if !is_tft_product(&product) {
+        return None;
+    }
+    status.map(|s| if s.eq_ignore_ascii_case("inGame") { String::from("InProgress") } else { s })
 }
 
 pub fn phase_of(session: &Value) -> Option<String> {
@@ -159,37 +349,50 @@ pub fn spawn(app_handle: AppHandle) {
     async_runtime::spawn(async move {
         let mut active: Option<Active> = None;
         let mut out_of_game = 0u32;
+        let mut failures = 0u32;
         loop {
             tokio::time::sleep(POLL).await;
 
-            let running = process_path(GAME_EXE).is_some() || process_path(LAUNCHER_EXE).is_some();
+            let pid = process(GAME_EXE).or_else(|| process(LAUNCHER_EXE)).map(|(pid, _)| pid);
             let window = crate::manual::find_window(GAME_EXE);
             let mut status = TftStatus {
-                running,
+                running: pid.is_some(),
                 window: window.is_some(),
                 api: String::from("TFTが起動していません"),
-                recording: active.is_some(),
                 ..Default::default()
             };
 
             let mut phase = None;
             let mut session = None;
-            let mut lockfile = None;
-            if running {
-                lockfile = find_lockfile();
-                status.lockfile = lockfile.is_some();
-                status.api = String::from("lockfileが見つかりません");
-                if let Some(path) = &lockfile {
-                    match client(path) {
-                        Ok(lcu) => {
-                            let (p, s, message) = read_phase(&lcu).await;
-                            phase = p;
-                            session = s;
-                            status.api = message;
-                        }
-                        Err(message) => status.api = message,
+            let mut credentials = None;
+            if let Some(pid) = pid {
+                let found = current_found(pid, failures >= 3).await;
+                if failures >= 3 {
+                    failures = 0;
+                }
+                status.source = found.source.clone();
+                status.notes = found.notes.clone();
+                credentials = found.credentials.clone();
+                status.api = String::from("TFTとつなぐ方法が見つかりません");
+                if let Some(credentials) = &credentials {
+                    let (p, s, message) = read_phase(&client(credentials)).await;
+                    if p.is_none() {
+                        failures += 1;
+                    } else {
+                        failures = 0;
+                    }
+                    phase = p;
+                    session = s;
+                    status.api = message;
+                }
+                if phase.is_none() {
+                    phase = presence_phase(&mut status.notes).await;
+                    if phase.is_some() {
+                        status.api = String::from("Riot Clientの状態表示で判断しています");
                     }
                 }
+            } else {
+                *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             status.phase = phase.clone();
             status.game_id = session.as_ref().and_then(game_id_of);
@@ -200,8 +403,8 @@ pub fn spawn(app_handle: AppHandle) {
                 None => {
                     let busy = crate::manual::is_active() || app_handle.state::<CurrentlyRecording>().get().is_some();
                     if in_game && !busy {
-                        if let (Some((hwnd, title)), Some(path)) = (window, lockfile) {
-                            active = start(&app_handle, hwnd, title, session.as_ref(), path);
+                        if let Some((hwnd, title)) = window {
+                            active = start(&app_handle, hwnd, title, session.as_ref(), credentials);
                         }
                     }
                 }
@@ -222,7 +425,13 @@ pub fn spawn(app_handle: AppHandle) {
     });
 }
 
-fn start(app_handle: &AppHandle, hwnd: isize, title: String, session: Option<&Value>, lockfile: PathBuf) -> Option<Active> {
+fn start(
+    app_handle: &AppHandle,
+    hwnd: isize,
+    title: String,
+    session: Option<&Value>,
+    credentials: Option<Credentials>,
+) -> Option<Active> {
     let file_title = format!("Full - TFT - {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
     let target = crate::manual::Target::Window { hwnd, title };
     match crate::manual::start_titled(app_handle, target, Some(file_title)) {
@@ -246,7 +455,7 @@ fn start(app_handle: &AppHandle, hwnd: isize, title: String, session: Option<&Va
                 queue: session.and_then(|s| s.get("gameData")).and_then(|d| d.get("queue")).cloned(),
                 marks,
                 listener,
-                lockfile,
+                credentials,
             })
         }
         Err(e) => {
@@ -296,7 +505,7 @@ fn finish(app_handle: &AppHandle, active: Active, still_ours: bool) {
 }
 
 async fn collect_result(active: &Active) -> Option<TftResult> {
-    let lcu = client(&active.lockfile).ok()?;
+    let lcu = client(active.credentials.as_ref()?);
     let puuid = lcu
         .get::<Value>("/lol-summoner/v1/current-summoner")
         .await
@@ -323,9 +532,9 @@ async fn collect_result(active: &Active) -> Option<TftResult> {
 }
 
 async fn build_metadata(active: &Active, result: Option<&TftResult>) -> GameMetadata {
-    let player = match client(&active.lockfile) {
-        Ok(lcu) => lcu.get::<Player>("/lol-summoner/v1/current-summoner").await.ok(),
-        Err(_) => None,
+    let player = match &active.credentials {
+        Some(credentials) => client(credentials).get::<Player>("/lol-summoner/v1/current-summoner").await.ok(),
+        None => None,
     }
     .unwrap_or(Player {
         game_name: String::new(),
@@ -375,7 +584,26 @@ pub fn queue_from(queue: Option<&Value>) -> Queue {
 mod tests {
     use serde_json::json;
 
-    use super::{game_id_of, is_in_game, lockfile_near, phase_of, queue_from};
+    use super::{credentials_from_args, find_game_status, game_id_of, is_in_game, lockfile_near, phase_of, queue_from};
+
+    #[test]
+    fn reads_connection_flags() {
+        let (credentials, flags) = credentials_from_args(["\"C:/TFT/TFTClient.exe\" --app-port=51234 --remoting-auth-token=abc --riotclient-app-port=1"]);
+        let credentials = credentials.unwrap();
+        assert_eq!(credentials.port, 51234);
+        assert_eq!(credentials.token, "abc");
+        assert_eq!(flags, vec!["--app-port", "--remoting-auth-token", "--riotclient-app-port"]);
+        let (none, flags) = credentials_from_args(["--locale=ja_JP"]);
+        assert!(none.is_none());
+        assert!(flags.is_empty());
+    }
+
+    #[test]
+    fn finds_game_status_anywhere() {
+        let me = json!({ "product": "tft", "lol": { "gameStatus": "inGame" } });
+        assert_eq!(find_game_status(&me).as_deref(), Some("inGame"));
+        assert_eq!(find_game_status(&json!({ "product": "tft" })), None);
+    }
 
     #[test]
     fn reads_the_game_phase() {

@@ -376,12 +376,13 @@ export function tftLines(status: TftStatus): string[] {
     if (!status.running) return ["TFTが起動していません。TFTを起動してから、もう一度押してください。"];
     const lines = [
         `TFT：起動しています（ゲーム画面${status.window ? "あり" : "なし"}）`,
-        `接続用のファイル：${status.lockfile ? "見つかりました" : "見つかりません"}`,
+        `つなぎ方：${status.source ?? "見つかりません"}`,
         `TFTとの接続：${status.api}`,
         `今の状態：${status.phase ? (TFT_PHASES[status.phase] ?? status.phase) : "分かりません"}`,
         `録画：${status.recording ? "録画中" : "していません"}`,
     ];
     if (status.lastResult) lines.push(`最後の動き：${status.lastResult}`);
+    if (status.notes.length > 0) lines.push("――調べた内容――", ...status.notes);
     return lines;
 }
 
